@@ -48,6 +48,19 @@ export function attentionSensorUuid(hap: Hap): string {
   return hap.uuid.generate(attentionSensorUuidSeed());
 }
 
+/**
+ * Makes the accessory answer every read and write with an error, which the Home app shows as No Response. Without
+ * this a cached accessory nothing drives keeps showing its last value and accepts a flip that does nothing (SPEC
+ * section 9). Nothing is stored, so the next start with a sound config works as before.
+ */
+export function markUnavailable(hap: Hap, accessory: PlatformAccessory): void {
+  const fail = (): never => {
+    throw new hap.HapStatusError(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  };
+  accessory.getService(hap.Service.Switch)?.getCharacteristic(hap.Characteristic.On).onGet(fail).onSet(fail);
+  accessory.getService(hap.Service.OccupancySensor)?.getCharacteristic(hap.Characteristic.OccupancyDetected).onGet(fail);
+}
+
 /** Sets Manufacturer, Model, Serial, and Firmware on the accessory information service. */
 export function setAccessoryInformation(hap: Hap, accessory: PlatformAccessory, model: string, serial: string, version: string): void {
   const information = accessory.getService(hap.Service.AccessoryInformation) ?? accessory.addService(hap.Service.AccessoryInformation);

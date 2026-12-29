@@ -14,7 +14,7 @@ import type { HrZoneTriggerConfig, PelotonConfig, TriggerConfig, WorkoutTriggerC
 import { disciplineName, isKnownDiscipline } from '../activities.js';
 import { isKnownDevice } from '../devices.js';
 import { applyHousehold, applyProfile } from '../store/account-connect.js';
-import type { AccountRecord, AccountState, SeenDevice } from '../store/account-store.js';
+import type { AccountRecord, AccountState, SeenDevice, ValidTokenOptions } from '../store/account-store.js';
 import {
   HoldAfterEnd, HoldState, type ZoneProfile, hrZoneTargets, isDetectable, isOpenTooLong, openWorkoutDeadline, openWorkoutLimitMs, workoutMatches,
   zoneBounds, zoneForSample,
@@ -30,6 +30,8 @@ export interface PollerAccount {
   displayName: string;
   /** Zone profile from the store, used when the performance graph carries no zones. */
   profile?: ZoneProfile;
+  /** True for an account whose sign-in Peloton has ended, polled until its access token expires (SPEC section 8.2). */
+  grace?: boolean;
 }
 
 /** The API calls the poller makes, injectable for tests. Each takes the access token last. */
@@ -43,10 +45,11 @@ export interface PollerApi {
 
 /** The slice of the account store the poller uses. */
 export interface PollerStore {
-  withValidToken<T>(accountId: string, fn: (accessToken: string) => Promise<T>, options?: { forceRefresh?: boolean }): Promise<T>;
+  withValidToken<T>(accountId: string, fn: (accessToken: string) => Promise<T>, options?: ValidTokenOptions): Promise<T>;
   load(accountId: string): Promise<AccountRecord | undefined>;
   loadAll(): Promise<Map<string, AccountRecord>>;
   save(accountId: string, record: AccountRecord): Promise<void>;
+  update(accountId: string, mutate: (record: AccountRecord) => AccountRecord | undefined): Promise<void>;
 }
 
 export interface PollerLog {
@@ -141,6 +144,8 @@ export interface PollerEvents {
   stateChanged: { state: PollerState };
 }
 
+const NO_ACCOUNTS_LINE = 'Fast polling switch turned back off: no Peloton account is connected. Connect one on the settings page';
+
 type Listener<T> = (event: T) => void;
 
 /** Backoff kicks in after this many consecutive failures for one account. */
@@ -151,6 +156,8 @@ export const BACKOFF_CAP_SECONDS = 60;
 export const RATE_LIMIT_FIRST_WAIT_SECONDS = 120;
 /** No household pause for a rate limit lasts longer than this many seconds. */
 export const RATE_LIMIT_MAX_WAIT_SECONDS = 30 * 60;
+/** The longest delay a Node timer takes; anything above fires at once (SPEC section 8). */
+export const MAX_TIMER_MS = 2_147_483_647;
 /** Samples are taken every this many seconds of the workout. */
 export const GRAPH_EVERY_N = 5;
 /** A sample counts as stale once this many polls pass without a new one. */
@@ -166,6 +173,12 @@ export function workoutLabel(workout: Workout): string {
   const discipline = disciplineName(workout.fitnessDiscipline);
   const title = (workout.ride?.title || workout.title || workout.name).trim();
   return title.length > 0 ? `${discipline}, ${title}` : discipline;
+}
+
+/** The fields that belong to the sign-in, which only a refresh, a connect, or their refusal changes. */
+function signInOf(record: AccountRecord): AccountRecord {
+  const { accessToken, accessTokenExpiresAt, refreshToken, state, lastError } = record;
+  return { accessToken, accessTokenExpiresAt, refreshToken, state, lastError };
 }
 
 /** The key a device_type and platform pair is remembered by. */
@@ -277,6 +290,7 @@ export class Poller {
    */
   private lockedDeadline: number | undefined;
   private lockedLimitMs = 0;
+  private limitTimer: unknown;
   private releasedAccountId: string | undefined;
   private generation = 0;
   private started = false;
@@ -285,6 +299,9 @@ export class Poller {
   private lastWorkoutEndAt: number | undefined;
   private autoOffTimer: unknown;
   private checkInTimer: unknown;
+  /** True while accounts may still join: startup sign-ins are running, or a re-login is (SPEC section 8.4). */
+  private expectingAccounts = false;
+  private reconnecting = 0;
   /** The end of the fast interval kept after the last workout end (SPEC section 8.4), and its timer. */
   private fastUntil: number | undefined;
   private keepFastTimer: unknown;
@@ -310,7 +327,7 @@ export class Poller {
     this.now = options.now ?? Date.now;
     this.reconnect = options.reconnect;
     this.scheduler = options.scheduler ?? {
-      setTimer: (fn, ms) => setTimeout(fn, ms),
+      setTimer: (fn, ms) => setTimeout(fn, Math.min(ms, MAX_TIMER_MS)),
       clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
     };
     for (const account of options.accounts) {
@@ -381,6 +398,7 @@ export class Poller {
     this.generation += 1;
     this.clearAutoOff();
     this.clearKeepFast();
+    this.clearLimitTimer();
     this.fastUntil = undefined;
     this.clearPause();
     this.rateLimitStreak = 0;
@@ -404,6 +422,11 @@ export class Poller {
     if (!this.config.polling.fastSwitch || on === this.switchIsOn) {
       return;
     }
+    if (on && this.hasNoAccounts()) {
+      this.log.info(NO_ACCOUNTS_LINE);
+      this.emit('switchChanged', { on: false, reason: 'auto' });
+      return;
+    }
     this.switchIsOn = on;
     if (on) {
       this.switchOnAt = this.now();
@@ -414,6 +437,30 @@ export class Poller {
       this.log.info('Fast polling switch off');
     }
     this.emit('switchChanged', { on, reason: 'user' });
+    this.applySwitchChange();
+  }
+
+  /**
+   * Says whether accounts may still join, which the platform does around the startup sign-ins. Once none can and
+   * none is polled, a Fast polling switch that is on turns back off, since it would show polling that is not there.
+   */
+  expectAccounts(expecting: boolean): void {
+    this.expectingAccounts = expecting;
+    this.switchOffWithoutAccounts();
+  }
+
+  private hasNoAccounts(): boolean {
+    return this.accounts.size === 0 && !this.expectingAccounts && this.reconnecting === 0;
+  }
+
+  private switchOffWithoutAccounts(): void {
+    if (!this.switchIsOn || !this.hasNoAccounts()) {
+      return;
+    }
+    this.switchIsOn = false;
+    this.clearAutoOff();
+    this.log.info(NO_ACCOUNTS_LINE);
+    this.emit('switchChanged', { on: false, reason: 'auto' });
     this.applySwitchChange();
   }
 
@@ -444,16 +491,17 @@ export class Poller {
 
   /**
    * Adds or replaces a connected account and puts it on the schedule. In standby or scanning the
-   * household is re-staggered at once; while locked or released it joins when the workout is over.
+   * household is re-staggered at once, with the first account polled now when firstNow is set; while locked or
+   * released it joins when the workout is over.
    */
-  addAccount(account: PollerAccount): void {
+  addAccount(account: PollerAccount, firstNow = false): void {
     const existing = this.accounts.get(account.id);
     if (existing !== undefined) {
       this.clearAccountTimer(existing);
     }
     this.accounts.set(account.id, newRuntime(account));
     if (this.started && (this.currentState === 'standby' || this.currentState === 'scanning')) {
-      this.scheduleAll(false);
+      this.scheduleAll(firstNow);
     }
   }
 
@@ -563,7 +611,7 @@ export class Poller {
     for (const runtime of [...this.accounts.values()]) {
       const { account } = runtime;
       try {
-        const me = await this.store.withValidToken(account.id, (token) => this.api.getMe(token), { forceRefresh: true });
+        const me = await this.store.withValidToken(account.id, (token) => this.api.getMe(token), { forceRefresh: true, grace: account.grace });
         const record = await this.store.load(account.id);
         if (record === undefined) {
           continue;
@@ -573,7 +621,8 @@ export class Poller {
         if (record.isOwner !== false) {
           await this.updateHousehold(runtime, updated);
         }
-        await this.store.save(account.id, updated);
+        // The tokens and the state stay as the file has them now: a refresh on the way may have rotated them.
+        await this.store.update(account.id, (current) => ({ ...updated, ...signInOf(current) }));
         count += 1;
       } catch (error) {
         const rateLimit = rateLimitOf(error);
@@ -599,7 +648,7 @@ export class Poller {
    */
   private async updateHousehold(runtime: AccountRuntime, record: AccountRecord): Promise<void> {
     const { account } = runtime;
-    const subscriptions = await this.store.withValidToken(account.id, (token) => this.api.getSubscriptions(account.userId, token));
+    const subscriptions = await this.store.withValidToken(account.id, (token) => this.api.getSubscriptions(account.userId, token), { grace: account.grace });
     await applyHousehold(this.store, record, subscriptions, this.now());
   }
 
@@ -841,7 +890,7 @@ export class Poller {
 
   private async pollList(runtime: AccountRuntime): Promise<void> {
     const { account } = runtime;
-    const workout = await this.store.withValidToken(account.id, (token) => this.api.getLatestWorkout(account.userId, token));
+    const workout = await this.store.withValidToken(account.id, (token) => this.api.getLatestWorkout(account.userId, token), { grace: account.grace });
     this.debugWorkout(runtime, workout);
     if (workout !== null) {
       await this.recordDeviceSeen(runtime, workout);
@@ -876,13 +925,50 @@ export class Poller {
     if (deadline !== undefined) {
       this.lockedDeadline = deadline;
       this.lockedLimitMs = openWorkoutLimitMs(workout, this.config.advanced.openWorkoutLimitMinutes);
+      this.armLimitTimer();
+    }
+  }
+
+  /**
+   * Ends the followed workout as soon as its limit passes, whatever a request in flight or a rate limit pause is
+   * waiting for (SPEC section 8.2). The check on every locked tick stays as the second net.
+   */
+  private armLimitTimer(): void {
+    this.clearLimitTimer();
+    if (this.lockedDeadline === undefined) {
+      return;
+    }
+    this.limitTimer = this.scheduler.setTimer(() => {
+      this.limitTimer = undefined;
+      const runtime = this.lockedRuntime();
+      if (!this.started || this.currentState !== 'locked' || runtime === undefined) {
+        return;
+      }
+      if (!this.lockedOpenTooLong(runtime)) {
+        this.armLimitTimer();
+        return;
+      }
+      this.clearAccountTimer(runtime);
+      this.endWorkout(runtime, 'limit');
+      this.scheduleAfterPoll(runtime, 'locked', this.generation);
+    }, Math.max(0, this.lockedDeadline + 1 - this.now()));
+  }
+
+  private clearLimitTimer(): void {
+    if (this.limitTimer !== undefined) {
+      this.scheduler.clearTimer(this.limitTimer);
+      this.limitTimer = undefined;
     }
   }
 
   private async pollLocked(runtime: AccountRuntime): Promise<void> {
     const { account } = runtime;
     const workoutId = this.lockedWorkoutId as string;
-    const workout = await this.store.withValidToken(account.id, (token) => this.api.getWorkout(workoutId, token));
+    const workout = await this.store.withValidToken(account.id, (token) => this.api.getWorkout(workoutId, token), { grace: account.grace });
+    if (this.lockedWorkoutId !== workoutId) {
+      // The open workout limit ended it while this answer was on its way.
+      return;
+    }
     this.debugWorkout(runtime, workout);
     await this.recordDeviceSeen(runtime, workout);
     this.noteDiscipline(workout);
@@ -893,8 +979,12 @@ export class Poller {
       return;
     }
     if (this.hrTriggersFor(runtime).length > 0) {
-      const graph = await this.store.withValidToken(account.id, (token) => this.api.getPerformanceGraph(workoutId, GRAPH_EVERY_N, token));
-      this.processSample(runtime, graph);
+      const graph = await this.store.withValidToken(
+        account.id, (token) => this.api.getPerformanceGraph(workoutId, GRAPH_EVERY_N, token), { grace: account.grace },
+      );
+      if (this.lockedWorkoutId === workoutId) {
+        this.processSample(runtime, graph);
+      }
     }
   }
 
@@ -906,10 +996,7 @@ export class Poller {
   private async recordChecked(runtime: AccountRuntime): Promise<void> {
     const { account } = runtime;
     try {
-      const record = await this.store.load(account.id);
-      if (record !== undefined && record.state === 'connected') {
-        await this.store.save(account.id, { ...record, lastCheckedAt: this.now() });
-      }
+      await this.store.update(account.id, (record) => (record.state === 'connected' ? { ...record, lastCheckedAt: this.now() } : undefined));
     } catch (error) {
       this.log.debug(`${account.displayName}: could not record the poll time (${error instanceof Error ? error.message : String(error)})`);
     }
@@ -946,16 +1033,12 @@ export class Poller {
           break;
         }
       }
-      const record = await this.store.load(targetId);
-      if (record === undefined) {
-        return;
-      }
-      const existing = record.devicesSeen ?? [];
-      if (existing.some((entry) => seenKey(entry.deviceType, entry.platform) === key)) {
-        return;
-      }
       const entry: SeenDevice = { deviceType: workout.deviceType, platform: workout.platform, discipline: workout.fitnessDiscipline };
-      await this.store.save(targetId, { ...record, devicesSeen: [...existing, entry] });
+      await this.store.update(targetId, (record) => {
+        const existing = record.devicesSeen ?? [];
+        return existing.some((known) => seenKey(known.deviceType, known.platform) === key)
+          ? undefined : { ...record, devicesSeen: [...existing, entry] };
+      });
     } catch (error) {
       this.log.debug(`${runtime.account.displayName}: could not record the device seen (${error instanceof Error ? error.message : String(error)})`);
     }
@@ -1015,7 +1098,11 @@ export class Poller {
     this.log.info(`${account.displayName}: sign-in expired, reconnect needed (stage ${stage}, HTTP ${status ?? 'none'})`);
     this.emit('accountStateChanged', { accountId: account.id, displayName: account.displayName, state: 'reconnect_needed', stage, status });
     if (this.reconnect !== undefined) {
-      this.track(this.attemptReconnect(account.id));
+      this.reconnecting += 1;
+      this.track(this.attemptReconnect(account.id).finally(() => {
+        this.reconnecting -= 1;
+        this.switchOffWithoutAccounts();
+      }));
     }
     if ((this.currentState === 'locked' && this.lockedAccountId === account.id)
       || (this.currentState === 'released' && this.releasedAccountId === account.id)) {
@@ -1028,9 +1115,13 @@ export class Poller {
         this.leaveReleased();
       }
     }
+    this.switchOffWithoutAccounts();
   }
 
-  /** One re-login attempt after invalid_grant; a failure leaves the account reconnect_needed. */
+  /**
+   * One re-login attempt after invalid_grant; a failure leaves the account reconnect_needed. An account that comes
+   * back on grace is polled again but still needs to be reconnected, so the attention event stands.
+   */
   private async attemptReconnect(accountId: string): Promise<void> {
     const reconnect = this.reconnect as NonNullable<typeof this.reconnect>;
     const account = await reconnect(accountId);
@@ -1038,7 +1129,9 @@ export class Poller {
       return;
     }
     this.addAccount(account);
-    this.emit('accountStateChanged', { accountId: account.id, displayName: account.displayName, state: 'connected' });
+    if (account.grace !== true) {
+      this.emit('accountStateChanged', { accountId: account.id, displayName: account.displayName, state: 'connected' });
+    }
   }
 
   /* ----------------------------------------------------------------------------------------------
@@ -1055,6 +1148,7 @@ export class Poller {
     this.lockedWorkoutId = workout.id;
     this.lockedDeadline = undefined;
     this.lockedLimitMs = 0;
+    this.clearLimitTimer();
     this.setLockedLimit(workout);
     this.releasedAccountId = undefined;
     for (const other of this.accounts.values()) {
@@ -1095,6 +1189,7 @@ export class Poller {
     this.lockedWorkoutId = undefined;
     this.lockedDeadline = undefined;
     this.lockedLimitMs = 0;
+    this.clearLimitTimer();
     this.releasedAccountId = account.id;
     this.lastWorkoutEndAt = this.now();
     if (this.switchIsOn) {

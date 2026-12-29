@@ -59,8 +59,19 @@ export const SECTIONS = {
   settings: 'Settings',
 };
 
+/** The banner for a mistake in the saved config.json that would cost an accessory once this page saves (model.js configProblems). */
+export const CONFIG_PROBLEMS = {
+  triggerId: 'A trigger in config.json has a missing, repeated or invalid id. If you save here it gets a new one, '
+    + 'and its sensor in the Home app is replaced: its room and automations are lost. To keep them, restore the id in config.json first.',
+  triggers: 'The triggers list in config.json is missing or cannot be read. If you save here, the sensors that are not '
+    + 'on this page are removed from the Home app with their rooms and automations. To keep them, restore the list in config.json first.',
+  attentionSensor: 'The Attention needed sensor setting in config.json is not true or false. '
+    + 'If you want to keep the sensor, turn it on under Advanced before you save.',
+};
+
 export const ACCOUNTS = {
   intro: 'Sign in as the membership owner and every household profile appears here. Each member connects their own profile before it is polled.',
+  loading: 'Checking your accounts.',
   firstRun: 'Sign in as the membership owner and your household will appear here.',
   owner: 'Owner',
   addAccount: 'Add account',
@@ -177,6 +188,9 @@ export const TRIGGERS = {
   },
   allActivities: 'All activities',
   activitiesSelected: (n, total) => `${n} of ${total} selected`,
+  /** Under the chips when config.json lists an activity the plugin does not know; it shows as a chip of its own. */
+  unknownActivity: (names) => `Not in the plugin's list: ${names.join(', ')}. The sensor turns on for it only if Peloton uses exactly that name. `
+    + 'If it is a typing mistake, click it to remove it and choose the activity above.',
   selectAll: 'Select all',
   selectNone: 'none',
   holdAfterEnd: FIELD_LABELS.holdAfterEnd,
@@ -263,11 +277,10 @@ export const VALIDATION = {
   duplicateName: 'Another trigger already uses this name.',
   whoMissing: 'Choose the member whose heart rate this sensor follows.',
   fastFloor: 'Fast polling cannot go below 5 seconds.',
-  standbyRange: 'Use 0 to stop polling, or 30 seconds or more.',
-  secondsFloor: 'Enter a number of seconds, 0 or more.',
-  minutesFloor: 'Enter a number of minutes, 1 or more.',
-  minutesFloorZero: 'Enter a number of minutes, 0 or more.',
-  openLimitRange: 'Enter a number of minutes from 30 to 720.',
+  standbyRange: 'Use 0 to stop polling, or a number of seconds from 30 to 86400.',
+  activitiesMissing: 'Choose at least one activity.',
+  secondsRange: (min, max) => `Enter a number of seconds from ${min} to ${max}.`,
+  minutesRange: (min, max) => `Enter a number of minutes from ${min} to ${max}.`,
   timeFormat: 'Enter a time as HH:MM.',
   labels: { polling: 'Polling', settings: 'Settings' },
 };

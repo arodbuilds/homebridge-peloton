@@ -5,8 +5,9 @@ import { describe, it } from 'node:test';
 
 import { FIELD_LABELS, STAGE_MESSAGES, stageMessage } from '../homebridge-ui/public/copy.js';
 import {
-  ACTIVITIES, activityId, backupBlock, blockWithoutPasswords, defaultTriggerName, deviceLabel, deviceReport, devicesText, duplicateTrigger, exportConfig,
-  findForbiddenKey, isFreshConfig, mergeConnectedAccount, newId, newTrigger, readConfig, removeAccountEntry, validate,
+  ACTIVITIES, activityId, backupBlock, blockWithoutPasswords, configProblems, defaultTriggerName, deviceLabel, deviceReport, devicesText, duplicateTrigger,
+  exportConfig, findForbiddenKey, isFreshConfig, mergeConnectedAccount, newId, newTrigger, readConfig, removeAccountEntry, unknownActivities,
+  validate,
 } from '../homebridge-ui/public/model.js';
 import { required } from '../homebridge-ui/public/shell-copy.js';
 
@@ -175,14 +176,14 @@ describe('validation', () => {
       'Zone 4: Choose the member whose heart rate this sensor follows.',
     ]);
     assert.deepEqual(issuesFor({ polling: { fastInterval: 4 } }), ['Polling: Fast polling cannot go below 5 seconds.']);
-    assert.deepEqual(issuesFor({ polling: { standbyInterval: 29 } }), ['Polling: Use 0 to stop polling, or 30 seconds or more.']);
+    assert.deepEqual(issuesFor({ polling: { standbyInterval: 29 } }), ['Polling: Use 0 to stop polling, or a number of seconds from 30 to 86400.']);
     assert.deepEqual(issuesFor({ polling: { standbyInterval: 0 } }), []);
     assert.deepEqual(issuesFor({ polling: { fastSwitch: false, standbyInterval: 0 } }), [
       'Polling: With no fast polling switch and standby at 0 the plugin would never poll. Turn one of them back on.',
     ]);
     assert.deepEqual(issuesFor({ name: ' ' }), ['Settings: Name is required.']);
-    assert.deepEqual(issuesFor({ advanced: { fastSwitchAutoOffMinutes: 0 } }), ['Settings: Enter a number of minutes, 1 or more.']);
-    assert.deepEqual(issuesFor({ advanced: { keepFastAfterEndMinutes: -1 } }), ['Settings: Enter a number of minutes, 0 or more.']);
+    assert.deepEqual(issuesFor({ advanced: { fastSwitchAutoOffMinutes: 0 } }), ['Settings: Enter a number of minutes from 1 to 1440.']);
+    assert.deepEqual(issuesFor({ advanced: { keepFastAfterEndMinutes: -1 } }), ['Settings: Enter a number of minutes from 0 to 1440.']);
     assert.deepEqual(issuesFor({ advanced: { keepFastAfterEndMinutes: 0 } }), []);
     assert.equal(exportConfig(readConfig({})).advanced.keepFastAfterEndMinutes, 5);
     assert.equal(exportConfig(readConfig({ advanced: { keepFastAfterEndMinutes: 15 } })).advanced.keepFastAfterEndMinutes, 15);
@@ -279,16 +280,62 @@ describe('devices line', () => {
 describe('device report', () => {
   it('is exactly the two codes, the discipline, and the plugin version, one per line', () => {
     assert.equal(
-      deviceReport({ deviceType: 'row_v1', platform: 'home_row', discipline: 'caesar', disciplineName: 'Rowing', name: 'row_v1', known: false }, '1.0.4'),
-      'Unknown Peloton device\ndevice_type: row_v1\nplatform: home_row\ndiscipline: caesar (Rowing)\nplugin: homebridge-peloton 1.0.4',
+      deviceReport({ deviceType: 'row_v1', platform: 'home_row', discipline: 'caesar', disciplineName: 'Rowing', name: 'row_v1', known: false }, '1.0.5'),
+      'Unknown Peloton device\ndevice_type: row_v1\nplatform: home_row\ndiscipline: caesar (Rowing)\nplugin: homebridge-peloton 1.0.5',
     );
   });
 
   it('carries the raw discipline alone when its readable name is the same, unknown, or missing', () => {
     const device = { deviceType: 'android', platform: 'android_app', name: 'android', known: false };
-    const line = (extra) => deviceReport({ ...device, ...extra }, '1.0.4').split('\n')[3];
+    const line = (extra) => deviceReport({ ...device, ...extra }, '1.0.5').split('\n')[3];
     assert.equal(line({ discipline: 'boxing', disciplineName: 'boxing' }), 'discipline: boxing');
     assert.equal(line({ discipline: 'cycling' }), 'discipline: cycling', 'an answer from an earlier server has no readable name');
     assert.equal(line({ discipline: '', disciplineName: '' }), 'discipline: ');
+  });
+});
+
+describe('mistakes that used to pass', () => {
+  const messages = (raw) => validate(readConfig(raw)).map((issue) => `${issue.label}: ${issue.message}`);
+
+  it('refuses values above each maximum, the ones that would overflow a timer among them', () => {
+    assert.deepEqual(messages({
+      triggers: [{ id: 't1', type: 'workout', name: 'Ride', holdAfterEnd: 86401 }],
+      polling: { fastInterval: 3601, standbyInterval: 2592000 },
+      advanced: { fastSwitchAutoOffMinutes: 40000, keepFastAfterEndMinutes: 1441 },
+    }), [
+      'Ride: Enter a number of seconds from 0 to 86400.',
+      'Polling: Enter a number of seconds from 5 to 3600.',
+      'Polling: Use 0 to stop polling, or a number of seconds from 30 to 86400.',
+      'Settings: Enter a number of minutes from 1 to 1440.',
+      'Settings: Enter a number of minutes from 0 to 1440.',
+    ]);
+  });
+
+  it('refuses a Workout trigger with no activity selected, since an empty list means all of them', () => {
+    const config = readConfig({ triggers: [{ id: 't1', type: 'workout', name: 'Ride' }] });
+    assert.deepEqual(validate(config), []);
+    config.triggers[0].activities = [];
+    assert.deepEqual(validate(config).map((issue) => [issue.path, issue.message]), [['triggers[0].activities', 'Choose at least one activity.']]);
+  });
+
+  it('keeps an activity it does not know as written, so a typing mistake never widens to all activities', () => {
+    const config = readConfig({ triggers: [{ id: 't1', type: 'workout', name: 'Ride', activities: ['cyling', 'caesar'] }] });
+    assert.deepEqual(unknownActivities(config.triggers[0]), ['cyling']);
+    assert.deepEqual(exportConfig(config).triggers[0].activities, ['cyling', 'rowing']);
+  });
+
+  it('finds what in the saved block would cost an accessory on save', () => {
+    const sound = { id: 't1', type: 'workout', name: 'Ride' };
+    const accounts = [{ id: 'a1', email: 'a@example.com' }];
+    assert.deepEqual(configProblems({ accounts, triggers: [sound] }), []);
+    assert.deepEqual(configProblems({ name: 'Peloton' }), [], 'a block with nothing set up yet');
+    assert.deepEqual(configProblems({ accounts, triggers: [] }), []);
+    for (const id of [undefined, 't 1', 'a1']) {
+      assert.deepEqual(configProblems({ accounts, triggers: [{ ...sound, id }] }), ['triggerId'], String(id));
+    }
+    assert.deepEqual(configProblems({ accounts, triggers: [sound, sound] }), ['triggerId']);
+    assert.deepEqual(configProblems({ accounts }), ['triggers']);
+    assert.deepEqual(configProblems({ triggers: { 0: sound } }), ['triggers']);
+    assert.deepEqual(configProblems({ advanced: { attentionSensor: 'true' } }), ['attentionSensor']);
   });
 });

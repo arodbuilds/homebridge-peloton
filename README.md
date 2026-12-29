@@ -1,6 +1,6 @@
 <img src="assets/peloton-banner.png" alt="Peloton. HomeKit sensors driven by Peloton workouts: run scenes when a workout starts or ends." width="100%">
 
-[![verified-by-homebridge](https://img.shields.io/badge/_-verified-blueviolet?color=%23491F59&style=flat&logoColor=%23FFFFFF&logo=homebridge)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-peloton.json&style=flat&logo=homebridge&logoColor=white&label=)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![npm version](https://img.shields.io/npm/v/homebridge-peloton)](https://www.npmjs.com/package/homebridge-peloton)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-peloton)](https://www.npmjs.com/package/homebridge-peloton)
 [![License](https://img.shields.io/github/license/arodbuilds/homebridge-peloton)](LICENSE)
@@ -64,7 +64,7 @@ The password is stored in your Homebridge config so the plugin can sign in again
 
 ![A Workout trigger card: name, Occupancy sensor or Switch, who, device, the activity chips, and the keep-on time](assets/screenshots/trigger-workout.png)
 
-Under Triggers, click Add trigger. The sensor is on while a matching workout is in progress. Pick who it watches (anyone on the membership, or one member), the device (Any device, Bike, Tread, Guide, Apple TV, or Phone or tablet app; see [Devices](#devices)), and the activities that count (Cycling, Running, Walking, Rowing, Strength, Yoga, Stretching, Meditation, Cardio, Bike bootcamp, Tread bootcamp, Row bootcamp; see [Activities](#activities)); all twelve are selected to start with. Keep on after the workout ends holds the sensor on for a while after the class finishes, 90 seconds by default, so stacked classes do not turn your scene off between them.
+Under Triggers, click Add trigger. The sensor is on while a matching workout is in progress. Pick who it watches (anyone on the membership, or one member), the device (Any device, Bike, Tread, Guide, Apple TV, or Phone or tablet app; see [Devices](#devices)), and the activities that count (Cycling, Running, Walking, Rowing, Strength, Yoga, Stretching, Meditation, Cardio, Bike bootcamp, Tread bootcamp, Row bootcamp; see [Activities](#activities)); all twelve are selected to start with, and at least one has to be. Keep on after the workout ends holds the sensor on for a while after the class finishes, 90 seconds by default, so stacked classes do not turn your scene off between them.
 
 Give the trigger a name (it starts as "Workout"), choose Occupancy sensor or Switch as its HomeKit kind, and click Done. Save, restart Homebridge, and the sensor appears in the Home app under the bridge. In Automations, choose the sensor as the trigger and pick what should happen when it turns on and when it turns off.
 
@@ -74,7 +74,7 @@ Heart-rate zone triggers are being refined and are not offered in this release.
 
 ![The Polling section: the Fast polling switch, the fast and standby intervals, and the automation callout](assets/screenshots/polling.png)
 
-The plugin creates a switch called Peloton fast polling. While it is on, the plugin checks every account every 10 seconds, locks onto the first workout it sees, and follows it to the end. While it is off, it polls at the standby interval, 120 seconds by default; 0 turns standby polling off entirely. The switch turns itself off after 120 minutes, counted from the later of turning on and the last workout ending. After any workout ends the plugin keeps checking every 10 seconds for 5 minutes, whether the switch is on or off, so a second workout is caught quickly; both periods are set under Advanced.
+The plugin creates a switch called Peloton fast polling. While it is on, the plugin checks every account every 10 seconds, locks onto the first workout it sees, and follows it to the end. While it is off, it polls at the standby interval, 120 seconds by default; 0 turns standby polling off entirely. With no account connected the switch turns itself back off, since there is nothing to poll. The switch turns itself off after 120 minutes, counted from the later of turning on and the last workout ending. After any workout ends the plugin keeps checking every 10 seconds for 5 minutes, whether the switch is on or off, so a second workout is caught quickly; both periods are set under Advanced.
 
 Add two Home app automations:
 
@@ -125,10 +125,11 @@ If Back does not show the callback address, long-press the Back button and pick 
 - **Lock-on.** One workout is followed at a time. Other members' workouts are not polled while a workout is locked, so two riders on one membership should start the second ride after the first has ended, or use one Workout trigger for anyone.
 - **Hold.** A Workout sensor stays on for the keep-on time after the class ends, and a new matching workout during that time keeps it on without a gap. A Heart-rate zone sensor changes only after the zone has held for the hold time, and turns off when the workout ends.
 - **Third-party imports are ignored.** Runs and other activities synced into Peloton from Apple Health, Strava, or Fitbit never start or end a workout, even when they land at the top of your workout list mid-ride.
-- **Unfinished workouts.** A workout Peloton leaves in progress is treated as ended once it has been open 20 minutes longer than its class, or, without a class length, for the minutes set under Advanced (180 by default). This happens even while Peloton cannot be reached, so a sensor never stays on indefinitely, and the same workout is never picked up again.
+- **Unfinished workouts.** A workout Peloton leaves in progress is treated as ended once it has been open 20 minutes longer than its class, or, without a class length, for the minutes set under Advanced (180 by default). This happens at that moment even while Peloton cannot be reached or does not answer, so a sensor never stays on indefinitely, and the same workout is never picked up again.
+- **When Peloton does not answer.** Every request is given up after 10 seconds (30 for renewing a sign-in) and tried again at the next poll. One account that cannot sign in never holds up the others. During a workout the sensor keeps its state until Peloton answers again or the workout's limit passes, so a short outage does not end your scene.
 - **Rate limits.** Peloton limits how often one network may ask. If it answers that the plugin is asking too often, the plugin pauses polling for every account, since they all share your network: for as long as Peloton asks (at most 30 minutes), or 2 minutes doubling up to 30 when it does not say, and logs one warning per pause. Turning on the fast polling switch during a pause takes effect when the pause ends.
 - **Fast polling after a workout.** After any workout ends the plugin keeps the fast interval for the minutes set under Advanced (5 by default), whatever the switch, then follows the switch again.
-- **Configuration.** The settings page writes the platform block in config.json; the shape and every default are in [SPEC.md](SPEC.md) section 6 and in `config.schema.json`, for anyone who edits by hand.
+- **Configuration.** The settings page writes the platform block in config.json; the shape and every default are in [SPEC.md](SPEC.md) section 6 and in `config.schema.json`, for anyone who edits by hand. Each trigger's `id` ties it to its accessory in the Home app: keep it as it is. If an id or the triggers list is damaged, the plugin logs the mistake, keeps the accessories with their rooms and automations, and shows them as No Response until it is fixed. To remove triggers, delete them on the settings page or leave an empty `triggers` list.
 
 ## Devices
 
@@ -181,7 +182,8 @@ If you edit config.json by hand, either name works: `caesar` is read as `rowing`
 
 ## Troubleshooting
 
-- **Reconnect needed.** Peloton ended the session (a password change, a sign-out everywhere, or a session that expired). The card shows "Sign-in expired. Reconnect to resume polling." Click Reconnect and sign in again. If the account has a password in config the plugin also tries once by itself at the next start. The Attention needed sensor under Advanced turns on while any account is in this state.
+- **No Response in the Home app.** The plugin could not start, or config.json has a mistake that keeps a trigger from running. The Homebridge log says which. The accessories keep their rooms and automations and work again after the fix and a restart.
+- **Reconnect needed.** Peloton ended the session (a password change, a sign-out everywhere, or a session that expired). Polling goes on while the last access still works, and the log says for about how long. The card shows "Sign-in expired. Reconnect to resume polling." Click Reconnect and sign in again. If the account has a password in config the plugin first tries to sign in again by itself. The Attention needed sensor under Advanced turns on while any account is in this state.
 - **Accounts with extra verification.** If Peloton asks for a verification code when the plugin signs in, the panel says so and offers Sign in with browser; complete the verification in the browser tab and paste the callback address. Please open an issue if you hit this, since it has not been seen on a household account yet.
 - **"Peloton sign-in did not complete."** Peloton changed something about its login page and the headless sign-in no longer fits it. Use Sign in with browser to keep going, and open an issue with the output of the auth probe (see [Development](#development)); the fix lives in one file.
 - **No heart-rate data.** The log says "no heart-rate data for this workout" once per workout when no heart-rate monitor is paired. The zone sensor stays off for that workout.

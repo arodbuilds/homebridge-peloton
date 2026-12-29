@@ -2,9 +2,9 @@
  * Config types and validation (SPEC section 6, defaults from section 2).
  *
  * parseConfig turns the raw platform block from config.json into typed objects. Invalid values are
- * clamped or defaulted with one warn line each and never throw. Missing account or trigger ids are
- * generated and reported, so accessories still get a UUID for this run; the id persists only when
- * the config is saved from the settings page.
+ * clamped or defaulted with one warn line each and never throw. A missing account id is generated for
+ * the run and reported; it persists only when the config is saved from the settings page. A trigger
+ * without a usable id does not run, and problems tells the platform to keep the cached accessories.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -94,20 +94,43 @@ export interface PelotonConfig {
   polling: PollingConfig;
   advanced: AdvancedConfig;
   debug: boolean;
+  /** Mistakes that keep cached accessories registered instead of removing them (SPEC sections 6 and 9). */
+  problems: ConfigProblems;
+}
+
+/**
+ * Config mistakes that would otherwise remove an accessory the user still wants, and with it its room and
+ * automations. The platform keeps the cached accessories they concern and shows them as No Response.
+ */
+export interface ConfigProblems {
+  /**
+   * "missing" when the block has no triggers key, "invalid" when it is not a list or an entry in it has no
+   * usable id. undefined when the list is sound, an empty one included: that is how triggers are removed.
+   */
+  triggers?: 'missing' | 'invalid';
+  /** True when advanced, or advanced.attentionSensor, is there but cannot be read. */
+  attentionSensor: boolean;
 }
 
 export const CONFIG_DEFAULTS = {
   name: 'Peloton',
   fastInterval: 10,
   fastIntervalFloor: 5,
+  fastIntervalMax: 3600,
   standbyInterval: 120,
+  standbyIntervalFloor: 30,
+  standbyIntervalMax: 86_400,
   holdAfterEnd: 90,
+  holdAfterEndMax: 86_400,
   holdTime: 20,
+  holdTimeMax: 3600,
   zone: 4,
   fastSwitch: true,
   fastSwitchName: 'Peloton fast polling',
   fastSwitchAutoOffMinutes: 120,
+  fastSwitchAutoOffMinutesMax: 1440,
   keepFastAfterEndMinutes: 5,
+  keepFastAfterEndMinutesMax: 1440,
   openWorkoutLimitMinutes: 180,
   openWorkoutLimitMinutesMin: 30,
   openWorkoutLimitMinutesMax: 720,
@@ -122,6 +145,8 @@ export type WarnFn = (line: string) => void;
 export interface ParseConfigOptions {
   /** Receives one line per clamped, defaulted, or generated value. */
   warn?: WarnFn;
+  /** Receives one line per mistake that keeps a trigger from running. Defaults to warn. */
+  error?: WarnFn;
   /** Injectable id generator for tests. */
   generateId?: () => string;
 }
@@ -134,6 +159,7 @@ type Json = Record<string, unknown>;
 /** Parses the platform config block. Never throws on bad input. */
 export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): PelotonConfig {
   const warn = options.warn ?? (() => undefined);
+  const error = options.error ?? warn;
   const generateId = options.generateId ?? randomUUID;
   const root = obj(raw);
   const polling = obj(root.polling);
@@ -141,7 +167,28 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Pel
   const seenIds = new Set<string>();
 
   const accounts = arr(root.accounts, 'accounts', warn).map((entry, index) => parseAccount(obj(entry), index, seenIds, generateId, warn));
-  const triggers = arr(root.triggers, 'triggers', warn).map((entry, index) => parseTrigger(obj(entry), index, seenIds, generateId, warn));
+  const triggers: TriggerConfig[] = [];
+  const problems: ConfigProblems = { attentionSensor: isUnreadable(root.advanced) || !isBooleanOrAbsent(advanced.attentionSensor) };
+  if (root.triggers === undefined || root.triggers === null) {
+    problems.triggers = 'missing';
+  } else if (!Array.isArray(root.triggers)) {
+    problems.triggers = 'invalid';
+    error('triggers is not a list, so no trigger is running');
+  } else {
+    root.triggers.forEach((entry: unknown, index) => {
+      const trigger = parseTrigger(obj(entry), index, seenIds, warn, error);
+      if (trigger === undefined) {
+        problems.triggers = 'invalid';
+      } else {
+        triggers.push(trigger);
+      }
+    });
+  }
+  for (const key of ['polling', 'advanced'] as const) {
+    if (isUnreadable(root[key])) {
+      warn(`${key} is not a group of settings, using the defaults`);
+    }
+  }
 
   return {
     name: text(root.name, CONFIG_DEFAULTS.name),
@@ -151,19 +198,17 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Pel
       fastSwitch: bool(polling.fastSwitch, CONFIG_DEFAULTS.fastSwitch, 'polling.fastSwitch', warn),
       fastSwitchName: text(polling.fastSwitchName, CONFIG_DEFAULTS.fastSwitchName),
       fastInterval: integer(polling.fastInterval, {
-        name: 'polling.fastInterval', fallback: CONFIG_DEFAULTS.fastInterval, min: CONFIG_DEFAULTS.fastIntervalFloor,
+        name: 'polling.fastInterval', fallback: CONFIG_DEFAULTS.fastInterval, min: CONFIG_DEFAULTS.fastIntervalFloor, max: CONFIG_DEFAULTS.fastIntervalMax,
       }, warn),
-      standbyInterval: integer(polling.standbyInterval, {
-        name: 'polling.standbyInterval', fallback: CONFIG_DEFAULTS.standbyInterval, min: 0,
-      }, warn),
+      standbyInterval: standbyInterval(polling.standbyInterval, warn),
       calloutDismissed: bool(polling.calloutDismissed, false, 'polling.calloutDismissed', warn),
     },
     advanced: {
       fastSwitchAutoOffMinutes: integer(advanced.fastSwitchAutoOffMinutes, {
-        name: 'advanced.fastSwitchAutoOffMinutes', fallback: CONFIG_DEFAULTS.fastSwitchAutoOffMinutes, min: 1,
+        name: 'advanced.fastSwitchAutoOffMinutes', fallback: CONFIG_DEFAULTS.fastSwitchAutoOffMinutes, min: 1, max: CONFIG_DEFAULTS.fastSwitchAutoOffMinutesMax,
       }, warn),
       keepFastAfterEndMinutes: integer(advanced.keepFastAfterEndMinutes, {
-        name: 'advanced.keepFastAfterEndMinutes', fallback: CONFIG_DEFAULTS.keepFastAfterEndMinutes, min: 0,
+        name: 'advanced.keepFastAfterEndMinutes', fallback: CONFIG_DEFAULTS.keepFastAfterEndMinutes, min: 0, max: CONFIG_DEFAULTS.keepFastAfterEndMinutesMax,
       }, warn),
       openWorkoutLimitMinutes: integer(advanced.openWorkoutLimitMinutes, {
         name: 'advanced.openWorkoutLimitMinutes',
@@ -175,6 +220,7 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Pel
       dailyCheckIn: dailyCheckIn(advanced.dailyCheckIn, warn),
     },
     debug: bool(root.debug, false, 'debug', warn),
+    problems,
   };
 }
 
@@ -191,9 +237,21 @@ function parseAccount(record: Json, index: number, seenIds: Set<string>, generat
   return account;
 }
 
-function parseTrigger(record: Json, index: number, seenIds: Set<string>, generateId: () => string, warn: WarnFn): TriggerConfig {
+/**
+ * One trigger, or undefined when it has no usable id. The accessory is tied to the id, so a generated one would
+ * replace the accessory at every start and lose its room and automations; the trigger waits for its id instead.
+ */
+function parseTrigger(record: Json, index: number, seenIds: Set<string>, warn: WarnFn, error: WarnFn): TriggerConfig | undefined {
   const label = `triggers[${index}]`;
-  const id = ensureId(record.id, label, seenIds, generateId, warn);
+  const id = record.id;
+  if (typeof id !== 'string' || !ID_PATTERN.test(id) || seenIds.has(id)) {
+    const reason = id === undefined || id === null || id === '' ? 'has no id'
+      : typeof id === 'string' && seenIds.has(id) ? 'has the same id as another entry'
+        : 'has an id that is not valid';
+    error(`${label} ${reason}, so this trigger is not running. Restore its id in config.json, or open the settings page and save to give it a new one`);
+    return undefined;
+  }
+  seenIds.add(id);
   let type: TriggerConfig['type'];
   if (record.type === 'workout' || record.type === 'hrZone') {
     type = record.type;
@@ -221,7 +279,7 @@ function parseTrigger(record: Json, index: number, seenIds: Set<string>, generat
       accessory,
       who,
       zone: integer(record.zone, { name: `${label}.zone`, fallback: CONFIG_DEFAULTS.zone, min: 1, max: 5 }, warn),
-      holdTime: integer(record.holdTime, { name: `${label}.holdTime`, fallback: CONFIG_DEFAULTS.holdTime, min: 0 }, warn),
+      holdTime: integer(record.holdTime, { name: `${label}.holdTime`, fallback: CONFIG_DEFAULTS.holdTime, min: 0, max: CONFIG_DEFAULTS.holdTimeMax }, warn),
     };
   }
   return {
@@ -232,7 +290,9 @@ function parseTrigger(record: Json, index: number, seenIds: Set<string>, generat
     who,
     activities: activities(record.activities, label, warn),
     device: deviceFilter(record.device, label, warn),
-    holdAfterEnd: integer(record.holdAfterEnd, { name: `${label}.holdAfterEnd`, fallback: CONFIG_DEFAULTS.holdAfterEnd, min: 0 }, warn),
+    holdAfterEnd: integer(record.holdAfterEnd, {
+      name: `${label}.holdAfterEnd`, fallback: CONFIG_DEFAULTS.holdAfterEnd, min: 0, max: CONFIG_DEFAULTS.holdAfterEndMax,
+    }, warn),
   };
 }
 
@@ -327,6 +387,27 @@ function integer(value: unknown, rule: IntegerRule, warn: WarnFn): number {
     result = rule.max;
   }
   return result;
+}
+
+/** 0 stops standby polling; any other value is at least 30 seconds and at most a day. */
+function standbyInterval(value: unknown, warn: WarnFn): number {
+  const name = 'polling.standbyInterval';
+  const floor = CONFIG_DEFAULTS.standbyIntervalFloor;
+  const seconds = integer(value, { name, fallback: CONFIG_DEFAULTS.standbyInterval, min: 0, max: CONFIG_DEFAULTS.standbyIntervalMax }, warn);
+  if (seconds > 0 && seconds < floor) {
+    warn(`${name} is between 0 and ${floor}, using ${floor}`);
+    return floor;
+  }
+  return seconds;
+}
+
+/** True for a value that is there but is not an object. */
+function isUnreadable(value: unknown): boolean {
+  return value !== undefined && value !== null && (typeof value !== 'object' || Array.isArray(value));
+}
+
+function isBooleanOrAbsent(value: unknown): boolean {
+  return value === undefined || typeof value === 'boolean';
 }
 
 function bool(value: unknown, fallback: boolean, name: string, warn: WarnFn): boolean {

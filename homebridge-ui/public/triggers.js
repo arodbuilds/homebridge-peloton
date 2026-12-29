@@ -13,7 +13,9 @@ import { headerBadge, helpToggle } from './card.js';
 import {
   addButton, cardFooter, clear, dangerLinkButton, el, gridCell, helpText, inlineConfirm, linkButton, numberField, paragraph, selectField, textField,
 } from './dom.js';
-import { ACTIVITIES, DEVICES, defaultTriggerName, duplicateTrigger, newTrigger, triggerTitle } from './model.js';
+import {
+  ACTIVITIES, DEFAULTS, DEVICES, allActivities, defaultTriggerName, duplicateTrigger, newTrigger, triggerTitle, unknownActivities,
+} from './model.js';
 import { badge, radioField } from './peloton-dom.js';
 
 export function renderTriggers(app, container) {
@@ -54,6 +56,10 @@ function whoBadge(app, trigger) {
 }
 
 function memberUnconnected(app, trigger) {
+  if (app.loading) {
+    // The account states are not known yet; saying Not connected now could be untrue.
+    return false;
+  }
   if (trigger.type !== 'hrZone' || trigger.who.length === 0) {
     return false;
   }
@@ -75,9 +81,11 @@ export function cardSummary(app, trigger) {
   const parts = [whoBadge(app, trigger)];
   if (trigger.type === 'workout') {
     const n = trigger.activities.length;
+    const all = allActivities(trigger);
+    const known = n - unknownActivities(trigger).length;
     parts.push(
       TRIGGERS.deviceOptions[trigger.device] ?? TRIGGERS.deviceOptions.any,
-      n === ACTIVITIES.length ? TRIGGERS.allActivities : TRIGGERS.activitiesOf(n, ACTIVITIES.length),
+      all ? TRIGGERS.allActivities : [TRIGGERS.activitiesOf(known, ACTIVITIES.length), ...unknownActivities(trigger)].join(', '),
       TRIGGERS.keepOn(seconds(trigger.holdAfterEnd)),
     );
   } else {
@@ -207,11 +215,11 @@ function renderCard(app, trigger, index) {
       trigger.device = value;
       change();
     }, { path: `${path}.device`, help: TRIGGERS.deviceHelp })));
-    grid.appendChild(gridCell(12, renderChips(trigger, change, path)));
+    grid.appendChild(gridCell(12, renderChips(app, trigger, change, path)));
     grid.appendChild(gridCell(6, numberField(TRIGGERS.holdAfterEnd, trigger.holdAfterEnd, (value) => {
       trigger.holdAfterEnd = value;
       change();
-    }, { path: `${path}.holdAfterEnd`, min: 0, help: TRIGGERS.holdAfterEndHelp })));
+    }, { path: `${path}.holdAfterEnd`, min: 0, max: DEFAULTS.holdAfterEndMax, help: TRIGGERS.holdAfterEndHelp })));
   } else {
     grid.appendChild(gridCell(3, selectField(TRIGGERS.zone, String(trigger.zone), [1, 2, 3, 4, 5].map((zone) => ({
       value: String(zone), label: String(zone),
@@ -229,7 +237,7 @@ function renderCard(app, trigger, index) {
     grid.appendChild(gridCell(3, numberField(TRIGGERS.holdTime, trigger.holdTime, (value) => {
       trigger.holdTime = value;
       change();
-    }, { path: `${path}.holdTime`, min: 0, help: TRIGGERS.holdTimeHelp })));
+    }, { path: `${path}.holdTime`, min: 0, max: DEFAULTS.holdTimeMax, help: TRIGGERS.holdTimeHelp })));
     grid.appendChild(gridCell(12, el('div', { class: 'form-text ns-note', style: 'margin-top:0' }, TRIGGERS.hrNote)));
   }
   body.appendChild(grid);
@@ -299,26 +307,36 @@ function renderCard(app, trigger, index) {
 }
 
 /** The Activities chips with Select all / none and the "All activities" or "n of 12 selected" summary. */
-function renderChips(trigger, change, path) {
+function renderChips(app, trigger, change, path) {
   const summary = el('span', { class: 'ns-chips-summary' });
   const chips = el('div', { class: 'ns-chips' });
+  const note = el('div', { class: 'form-text ns-unknown-activity', hidden: true });
   const refresh = () => {
-    const n = trigger.activities.length;
-    summary.textContent = n === ACTIVITIES.length ? TRIGGERS.allActivities : TRIGGERS.activitiesSelected(n, ACTIVITIES.length);
+    const unknown = unknownActivities(trigger);
+    summary.textContent = allActivities(trigger)
+      ? TRIGGERS.allActivities : TRIGGERS.activitiesSelected(trigger.activities.length - unknown.length, ACTIVITIES.length);
+    note.hidden = unknown.length === 0;
+    note.textContent = unknown.length > 0 ? TRIGGERS.unknownActivity(unknown) : '';
     for (const chip of chips.children) {
       chip.setAttribute('aria-pressed', trigger.activities.includes(chip.dataset.activity) ? 'true' : 'false');
     }
   };
-  for (const activity of ACTIVITIES) {
-    const chip = el('button', { type: 'button', class: 'ns-chip', 'data-activity': activity }, TRIGGERS.activityLabels[activity]);
+  // The chips are not form controls, so a click on one is what counts as touching the field.
+  const changed = () => {
+    app.touched.add(`${path}.activities`);
+    refresh();
+    change();
+  };
+  const listed = [...ACTIVITIES, ...unknownActivities(trigger)];
+  for (const activity of listed) {
+    const chip = el('button', { type: 'button', class: 'ns-chip', 'data-activity': activity }, TRIGGERS.activityLabels[activity] ?? activity);
     chip.addEventListener('click', () => {
       if (trigger.activities.includes(activity)) {
         trigger.activities = trigger.activities.filter((entry) => entry !== activity);
       } else {
-        trigger.activities = ACTIVITIES.filter((entry) => entry === activity || trigger.activities.includes(entry));
+        trigger.activities = listed.filter((entry) => entry === activity || trigger.activities.includes(entry));
       }
-      refresh();
-      change();
+      changed();
     });
     chips.appendChild(chip);
   }
@@ -329,18 +347,18 @@ function renderChips(trigger, change, path) {
       el('span', { class: 'ns-chips-links' },
         linkButton(TRIGGERS.selectAll, () => {
           trigger.activities = [...ACTIVITIES];
-          refresh();
-          change();
+          changed();
         }),
         el('span', { class: 'ns-secondary' }, '/'),
         linkButton(TRIGGERS.selectNone, () => {
           trigger.activities = [];
-          refresh();
-          change();
+          changed();
         }),
       ),
     ),
     chips,
+    el('div', { class: 'invalid-feedback' }),
+    note,
     helpText(''),
   );
 }

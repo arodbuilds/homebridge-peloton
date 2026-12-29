@@ -2,6 +2,29 @@
 
 All notable changes to homebridge-peloton are listed here. The format follows Keep a Changelog, and the project follows semantic versioning from 0.1.0-beta.1. The release notes of a version are its section here and nothing else.
 
+## 1.0.5 (2026-12-29)
+
+A fix release. Sensors and switches no longer look fine while nothing is behind them, a mistake in config.json no longer costs you an accessory, and a slow or silent Peloton no longer holds the plugin up. The configuration format does not change.
+
+### Fixed
+
+- Startup no longer waits for Peloton. When one account had to sign in and Peloton did not answer, every sensor kept showing its last value for five minutes and the Fast polling switch accepted flips that did nothing. The accessories are now ready at once, and accounts that are already signed in are polled while the others connect.
+- No Response instead of an old state. If the plugin cannot start, its accessories show No Response in the Home app rather than their last value. One stored sign-in that cannot be read no longer stops the others.
+- A mistake in config.json no longer removes accessories. A missing, repeated or invalid trigger id used to replace the accessory at every restart, and a triggers list that was missing or not a list removed them all, with their rooms and automations. The accessories now stay, show No Response, and work again once the mistake is fixed; the log names the mistake. An empty triggers list still removes the triggers.
+- Requests that never finish. Every request to Peloton is given up after 10 seconds, or 30 for renewing a sign-in, where most used to wait five minutes. A workout that is still open past its limit now ends at that moment, whatever else is waiting.
+- Very large intervals. A standby interval above about 24 days made the plugin ask Peloton hundreds of times a second, and a very long auto-off ended at once. Every interval and period now has a maximum: one day for standby, keep-on and the two periods under Advanced, one hour for fast polling and the zone hold time. Higher values are lowered with a warning at startup. A standby interval from 1 to 29 seconds, which the settings page never allowed, is raised to 30.
+- Sign-ins lost while being renewed. The settings page and the plugin could renew the same sign-in at the same moment, and the loser could erase the good one. They now take turns. When Peloton's sign-in service is down, polling goes on with the access that still works; when Peloton ends a sign-in, polling goes on until that access expires, with a warning, and with the Attention needed sensor on if you use it.
+- Activities on the settings page. "0 of 12 selected" was saved as all activities, so the sensor turned on for everything. At least one activity is now required. An activity the plugin does not know, such as a typing mistake in config.json, is shown as such and kept as written, where the page used to show and save it as all activities.
+- The Fast polling switch turns itself back off when no account is connected, and the log says why.
+
+### Changed
+
+- The settings page opens at once and shows Checking on each account until the plugin has answered; it used to stay blank while Peloton was slow. A warning names a mistake in config.json that would cost you an accessory if you save.
+- README: the Verified by Homebridge badge is replaced by the Certified by Homebridge one, which follows the plugin's current status.
+- Dependencies: `@homebridge/plugin-ui-utils` 2.3.1. Development dependencies are updated, which closes the open advisories in the lockfile; none of them is in the published package. `tsconfig.json` names the Node types.
+- Version 1.0.5 in package.json, package-lock.json, the version literals in the tests and the bug report form. SPEC section 16 (1.0.5 clarifications) and the sections it names, the README and design/README.md carry the changes.
+- Tests: refresh and timeout suites, and new cases in the config, poller, platform, page and page model suites.
+
 ## 1.0.4 (2026-11-05)
 
 A fix release. Workout triggers limited to Rowing, Tread bootcamp, or Row bootcamp now turn on, and the log names activities the way the settings page does.

@@ -145,11 +145,11 @@ export function renderSettings(app, container) {
     gridCell(6, numberField(SETTINGS.autoOff, c.advanced.fastSwitchAutoOffMinutes, (value) => {
       c.advanced.fastSwitchAutoOffMinutes = value;
       app.changed();
-    }, { path: 'advanced.fastSwitchAutoOffMinutes', min: 1, help: SETTINGS.autoOffHelp })),
+    }, { path: 'advanced.fastSwitchAutoOffMinutes', min: 1, max: DEFAULTS.fastSwitchAutoOffMinutesMax, help: SETTINGS.autoOffHelp })),
     gridCell(6, numberField(SETTINGS.keepFast, c.advanced.keepFastAfterEndMinutes, (value) => {
       c.advanced.keepFastAfterEndMinutes = value;
       app.changed();
-    }, { path: 'advanced.keepFastAfterEndMinutes', min: 0, help: SETTINGS.keepFastHelp })),
+    }, { path: 'advanced.keepFastAfterEndMinutes', min: 0, max: DEFAULTS.keepFastAfterEndMinutesMax, help: SETTINGS.keepFastHelp })),
     gridCell(6, numberField(SETTINGS.openLimit, c.advanced.openWorkoutLimitMinutes, (value) => {
       c.advanced.openWorkoutLimitMinutes = value;
       app.changed();

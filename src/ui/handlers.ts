@@ -11,7 +11,7 @@ import { Buffer } from 'node:buffer';
 
 import { disciplineName } from '../activities.js';
 import type { Me, Subscription, Workout } from '../api/peloton-api.js';
-import { ApiError } from '../api/peloton-api.js';
+import { API_TIMEOUT_MS, ApiError } from '../api/peloton-api.js';
 import { AuthError, type AuthStage, type BrowserStart, type Tokens } from '../auth/peloton-auth.js';
 import { deviceDisplayName, isKnownDevice } from '../devices.js';
 import { isDetectable } from '../poller/rules.js';
@@ -332,7 +332,7 @@ export class UiHandlers {
     }
     let response: Response;
     try {
-      response = await this.fetchImpl(url, { method: 'GET', headers: { accept: 'image/*' } });
+      response = await this.fetchImpl(url, { method: 'GET', headers: { accept: 'image/*' }, signal: AbortSignal.timeout(API_TIMEOUT_MS) });
     } catch {
       return { ok: false, stage: 'api' };
     }
@@ -343,7 +343,12 @@ export class UiHandlers {
     // The CDN behind image_url does not always say image/*: S3 answers binary/octet-stream for an
     // object stored without a content type. The bytes decide when the header does not.
     const headerType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-    const bytes = Buffer.from(await response.arrayBuffer());
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(await response.arrayBuffer());
+    } catch {
+      return { ok: false, stage: 'api' };
+    }
     const contentType = headerType.startsWith('image/') ? headerType : imageTypeOf(bytes);
     if (contentType === undefined || bytes.length === 0 || bytes.length > AVATAR_MAX_BYTES) {
       return { ok: false, stage: 'api', status: response.status };

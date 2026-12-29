@@ -178,8 +178,9 @@ Validate on blur, never on keystroke; a field is marked only after it has been t
 - Every empty required field reads "{Label} is required." with the field's own label from the one label table the sections render from (`FIELD_LABELS` in copy.js; shell W4). An empty trigger Name and an empty plugin Name both read "Name is required."; the summary box repeats the message after the card's name. The message "Give this trigger a name. It is what you will see in the Home app." of beta.1 is superseded.
 - Duplicate trigger name (case-insensitive across triggers): "Another trigger already uses this name."
 - Heart-rate zone with a member who is not connected: warning badge + strip (non-blocking).
-- Fast below 5: "Fast polling cannot go below 5 seconds."
-- Standby 1 to 29: "Use 0 to stop polling, or 30 seconds or more."
+- Fast below 5: "Fast polling cannot go below 5 seconds."; above 3600: "Enter a number of seconds from 5 to 3600."
+- Standby 1 to 29, or above 86400: "Use 0 to stop polling, or a number of seconds from 30 to 86400."
+- A Workout trigger with no activity selected: "Choose at least one activity." under the chips.
 - Switch off + standby 0: blocking Polling error above.
 - Summary box (shell F4 and T5): in the page flow after Settings and before the closing paragraph, warning colours with the `#ffecb5` border and no shadow, "Fix these before saving:" then "{Card name}: {message}" entries ("Polling: …" and "Settings: …" for the uncarded sections). An entry marks the field touched and moves focus to the control itself (the input, select or checkbox), opening a collapsed trigger card or the Advanced disclosure first and rebuilding nothing on the page; the entry list is updated in place, never rebuilt. SAVE disabled while present. Past three entries collapse to "N fields need attention" with Show all / Hide. While every remaining issue sits on a card nobody has touched: "Finish the new trigger before saving." in the quiet tone; on a fresh install with nothing changed: "Nothing to save yet" with Save disabled.
 
@@ -268,6 +269,14 @@ The 1.0.4 release (SPEC.md section 16, 1.0.4 clarifications) settled these.
 - Activities: the chips, their labels and the ids the page saves are unchanged. Three ids differ from the slug Peloton sends (Rowing is `caesar`, Tread bootcamp `circuit`, Row bootcamp `caesar_bootcamp`; SPEC 4.2); the plugin matches through its activity table, so nothing on the page changes for it. A config written by hand with one of those three slugs opens with the matching chip selected and is saved with the page's id.
 - Devices seen: the rows still read "{display name} ({device_type}, {platform})" and show no discipline. The report Copy report puts on the clipboard (and shows under the row when the clipboard is out of reach) keeps the raw slug on its discipline line and adds the readable name in brackets after it when the plugin knows the slug: "discipline: caesar (Rowing)". An unknown slug reads as the raw value alone. /devices-seen sends the readable name as disciplineName, so the page holds no discipline table of its own.
 - Version: the footer reads 1.0.4 from package.json through /status.
+
+## Clarifications from 1.0.5
+The 1.0.5 release (SPEC.md section 16, 1.0.5 clarifications) settled these.
+- Loading: the page draws from the configuration at once. Until the plugin's server has answered, every account card shows the Checking pill, no trigger shows "Not connected", and a page without accounts reads "Checking your accounts." in place of the connect form.
+- Config mistakes: a warning banner under the reconnect banner names what in the saved config.json would cost an accessory once the page saves (`CONFIG_PROBLEMS` in copy.js). It does not hold Save back, since the page cannot know the value that was lost.
+- Activities: an empty selection is an error, "Choose at least one activity.", since an empty list in config.json means all of them. A click on a chip, Select all or none counts as touching the field, and a summary entry for it focuses the first chip. An activity the plugin does not know shows as a selected chip with its raw name after the twelve, with the line "Not in the plugin's list: {names}." and its explanation under the chips, and is never counted in "n of 12 selected".
+- Ranges: number messages name both ends, "Enter a number of seconds from {min} to {max}." and "Enter a number of minutes from {min} to {max}.", in place of the open-ended ones listed under Clarifications from build 3 and 1.0.0.
+- Version: the footer reads 1.0.5 from package.json through /status.
 
 ## Empty state / first run
 Fresh install toggle in the prototype: Accounts shows a single inviting panel with the email/password form and "Sign in as the membership owner and your household will appear here." Triggers shows "No triggers yet. Add one to create a HomeKit sensor." with Add trigger. Polling and Settings keep defaults. Save is disabled with the "Nothing to save yet" state. Immediately after the owner connects, household profiles appear as Not connected and the polling callout is visible.

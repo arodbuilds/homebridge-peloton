@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -425,5 +425,111 @@ describe('wiring', () => {
     await clock.advance(0);
     assert.ok(log.lines.info.includes('Alex: poll found no workouts'));
     assert.deepEqual(log.lines.debug, []);
+  });
+});
+
+describe('a startup that is slow or fails', () => {
+  const NO_RESPONSE = hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE;
+  const occupancy = (accessory) => accessory.getService(Service.OccupancySensor).getCharacteristic(Characteristic.OccupancyDetected);
+  const on = (accessory) => accessory.getService(Service.Switch).getCharacteristic(Characteristic.On);
+  const read = (characteristic) => characteristic.handleGetRequest().catch((status) => status);
+
+  /** Two accessories as Homebridge restores them, still showing the values of the last run. */
+  function cachedAccessories() {
+    const workout = new FakePlatformAccessory('Workout', triggerUuid(hap, 't1'));
+    workout.addService(Service.OccupancySensor, 'Workout').updateCharacteristic(Characteristic.OccupancyDetected, 1);
+    const fast = new FakePlatformAccessory('Peloton fast polling', fastPollingSwitchUuid(hap));
+    fast.addService(Service.Switch, 'Peloton fast polling').updateCharacteristic(Characteristic.On, true);
+    return { workout, fast };
+  }
+
+  it('polls the signed-in accounts and answers HomeKit while another sign-in never finishes', async () => {
+    const clock = createFakeClock();
+    await seedStore(clock, { a1: connected('u-owner-0001', 'Owner') });
+    const fetch = createRoutedFetch().route('/workouts', apiResponse('workouts-empty'));
+    const { workout, fast } = cachedAccessories();
+    const api = fakeApi();
+    const platform = new PelotonPlatform(fakeLog(), { ...SIGN_IN_CONFIG, triggers: CONFIG.triggers }, api, {
+      now: clock.now, scheduler: clock, fetchImpl: fetch, login: () => new Promise(() => undefined),
+    });
+    platform.configureAccessory(workout);
+    platform.configureAccessory(fast);
+    api.fire('didFinishLaunching');
+    assert.equal(occupancy(workout).value, 0, 'the stale values are gone before anything is awaited');
+    assert.equal(on(fast).value, false);
+    while (platform.activePoller === undefined) {
+      await clock.settle();
+    }
+    clock.idle = () => platform.activePoller.whenIdle();
+    await clock.advance(0);
+    assert.equal(fetch.count('/api/user/u-owner-0001/workouts'), 1);
+    await on(fast).handleSetRequest(true);
+    assert.equal(platform.activePoller.switchOn, true);
+    api.fire('shutdown');
+    assert.deepEqual(clock.pending(), []);
+  });
+
+  it('shows No Response on every accessory when it cannot start', async () => {
+    writeFileSync(join(storagePath, 'homebridge-peloton'), 'not a folder');
+    const { workout, fast } = cachedAccessories();
+    const api = fakeApi();
+    const log = fakeLog();
+    const platform = new PelotonPlatform(log, CONFIG, api, { scheduler: createFakeClock() });
+    platform.configureAccessory(workout);
+    platform.configureAccessory(fast);
+    api.fire('didFinishLaunching');
+    await platform.launched;
+    assert.match(log.lines.error[0], /^Peloton platform failed to start: .*No Response/);
+    assert.equal(await read(occupancy(workout)), NO_RESPONSE);
+    assert.equal(await read(on(fast)), NO_RESPONSE);
+    await assert.rejects(on(fast).handleSetRequest(true), (status) => status === NO_RESPONSE);
+    assert.deepEqual(api.calls.unregistered, []);
+  });
+
+  it('keeps accessories a config mistake left out, with No Response and one error line, and removes them for an empty list', async () => {
+    const mistakes = [undefined, {}, [{ ...CONFIG.triggers[0], id: 't 1' }]];
+    for (const triggers of mistakes) {
+      const { workout } = cachedAccessories();
+      const { api, log } = await launch({ config: { ...CONFIG, triggers }, cached: [workout] });
+      assert.deepEqual(api.calls.unregistered, []);
+      assert.equal(await read(occupancy(workout)), NO_RESPONSE);
+      assert.equal(log.lines.error.filter((line) => line.startsWith('Not running because')).length, 1);
+      const registered = api.calls.registered.flatMap((call) => call.accessories.map((accessory) => accessory.displayName));
+      assert.deepEqual(registered.sort(), ['Peloton attention needed', 'Peloton fast polling'], 'no trigger runs under a generated id');
+    }
+    const { workout } = cachedAccessories();
+    const { api, log } = await launch({ config: { ...CONFIG, triggers: [] }, cached: [workout] });
+    assert.deepEqual(api.calls.unregistered.flatMap((call) => call.accessories), [workout]);
+    assert.deepEqual(log.lines.error, []);
+  });
+
+  it('keeps the attention sensor when its setting cannot be read', async () => {
+    const attention = new FakePlatformAccessory('Peloton attention needed', attentionSensorUuid(hap));
+    attention.addService(Service.OccupancySensor, 'Peloton attention needed');
+    const { api } = await launch({ config: { ...CONFIG, advanced: { attentionSensor: 'true' } }, cached: [attention] });
+    assert.deepEqual(api.calls.unregistered, []);
+    assert.equal(await read(occupancy(attention)), NO_RESPONSE);
+  });
+
+  it('polls on after Peloton ends a browser sign-in, until the access token expires, with the attention sensor on', async () => {
+    const fetch = createRoutedFetch();
+    fetch.route('/workouts', apiResponse('workouts-empty')).route('/oauth/token', jsonResponse(403, { error: 'invalid_grant' }));
+    const { platform, log, clock } = await launch({
+      fetch,
+      config: { ...CONFIG, accounts: [CONFIG.accounts[0]] },
+      records: { a1: connected('u-owner-0001', 'Owner', { accessTokenExpiresAt: 1_789_000_000_000 + 2 * HOUR }) },
+    });
+    await clock.advance(5 * 60_000);
+    const attention = occupancy(platform.accessories.get(attentionSensorUuid(hap)));
+    assert.equal(attention.value, 1);
+    assert.deepEqual(platform.activePoller.activeAccountIds, ['a1']);
+    assert.ok(fetch.count('/api/user/u-owner-0001/workouts') >= 2);
+    assert.equal(fetch.count('/oauth/token'), 1, 'the ended token is not sent again');
+    assert.deepEqual(log.lines.warn, [
+      'Alex: Peloton ended the stored sign-in. Polling goes on for about 2 more hours; reconnect the account on the settings page before then',
+    ]);
+    await clock.advance(2 * HOUR);
+    assert.deepEqual(platform.activePoller.activeAccountIds, []);
+    assert.equal(attention.value, 1);
   });
 });

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { getLatestWorkout, getMe, getPerformanceGraph, getSubscriptions, getWorkout } from '../dist/api/peloton-api.js';
 import { AuthError } from '../dist/auth/peloton-auth.js';
 import { parseConfig } from '../dist/config.js';
-import { Poller, backoffInterval, nextLocalTime, rateLimitWait, workoutLabel } from '../dist/poller/poller.js';
+import { MAX_TIMER_MS, Poller, backoffInterval, nextLocalTime, rateLimitWait, workoutLabel } from '../dist/poller/poller.js';
 import { AccountStore } from '../dist/store/account-store.js';
 import { createFakeClock } from './helpers/fake-clock.mjs';
 import { apiFixture, apiResponse, jsonResponse } from './helpers/fixtures.mjs';
@@ -1172,7 +1172,7 @@ describe('open workout limit', () => {
   const times = (extra = {}) => ({ start_time: START / 1000, created_at: START / 1000 - 10, ...extra });
   const single = (status, extra = {}) => jsonResponse(200, { ...apiFixture('workout-single-in-progress-cycling'), status, ...times(extra) });
 
-  it('treats a class still IN_PROGRESS 20 minutes after its length as ended, like a normal end, without fetching on that tick', async () => {
+  it('treats a class still IN_PROGRESS 20 minutes after its length as ended, like a normal end, at the limit itself and without a request', async () => {
     const h = await harness({ accounts: [OWNER] });
     h.fetch.route(LIST_OWNER, listBody('w-cyc-0001', 'IN_PROGRESS', times())).route(WORKOUT_CYC, single('IN_PROGRESS'));
     h.poller.start();
@@ -1183,9 +1183,10 @@ describe('open workout limit', () => {
     await h.clock.advance(50 * MINUTE);
     assert.equal(h.poller.state, 'locked');
     const fetchesBefore = h.fetch.count(WORKOUT_CYC);
-    await h.clock.advance(10_000);
+    // The limit has its own timer: it does not wait for the next tick, ten seconds away.
+    await h.clock.advance(1);
     const endedAt = h.clock.now();
-    assert.equal(h.fetch.count(WORKOUT_CYC), fetchesBefore, 'the tick that trips makes no request');
+    assert.equal(h.fetch.count(WORKOUT_CYC), fetchesBefore, 'the end makes no request');
     assert.equal(h.poller.state, 'released');
     assert.deepEqual(h.named('workoutEnded').map((event) => [event.accountId, event.workoutId]), [['a1', 'w-cyc-0001']]);
     assert.ok(h.lines.info.includes('Owner: workout still open after 50 minutes, treated as ended'));
@@ -1405,7 +1406,7 @@ describe('rate limits', () => {
     assert.equal(h.fetch.count(LIST_OWNER), 3);
   });
 
-  it('checks the open workout limit first when a pause ends while locked', async () => {
+  it('ends a workout at its open limit during a pause', async () => {
     const START = 1_789_000_000_000;
     const h = await harness({ accounts: [OWNER] });
     h.fetch.route(LIST_OWNER, listBody('w-cyc-0001', 'IN_PROGRESS', { start_time: START / 1000 }))
@@ -1420,12 +1421,12 @@ describe('rate limits', () => {
     assert.equal(pauseLines(h).length, 2);
     assert.equal(h.poller.state, 'locked');
     const byId = h.fetch.count(WORKOUT_CYC);
-    await h.clock.advance(30 * MINUTE);
-    // The limit passed during the second pause: the end is processed at once, with no request.
-    assert.equal(h.poller.pausedUntil, undefined);
+    await h.clock.advance(22 * MINUTE);
+    // The limit passed during the second pause: the end does not wait for it, and makes no request.
+    assert.ok(h.poller.pausedUntil !== undefined);
     assert.equal(h.fetch.count(WORKOUT_CYC), byId);
     assert.ok(h.lines.info.includes('Owner: workout still open after 50 minutes, treated as ended'));
-    assert.equal(h.poller.state, 'released');
+    assert.equal(h.poller.triggerStates.get('t-workout'), false, 'the hold ran through the pause');
   });
 
   it('skips the daily check-in during a pause, and a rate limited check-in pauses and stops there', async () => {
@@ -1459,5 +1460,83 @@ describe('stop', () => {
     assert.deepEqual(h.clock.pending(), []);
     await h.clock.advance(HOUR);
     assert.equal(h.fetch.requests.length, 1);
+  });
+});
+
+describe('requests that never answer', () => {
+  it('ends a workout at its limit while the poll for it is still waiting, and ignores the late answer', async () => {
+    const START = 1_789_000_000_000;
+    const h = await harness({ accounts: [OWNER] });
+    let answer;
+    h.clock.idle = async () => undefined;
+    h.fetch.route(LIST_OWNER, listBody('w-cyc-0001', 'IN_PROGRESS', { start_time: START / 1000 }))
+      .route(WORKOUT_CYC, () => new Promise((resolve) => {
+        answer = resolve;
+      }));
+    h.poller.start();
+    await h.clock.advance(0);
+    while (h.poller.state !== 'locked') {
+      await h.clock.settle();
+    }
+    while (!h.clock.pending().some((timer) => timer.ms <= 10_000)) {
+      await h.clock.settle();
+    }
+    await h.clock.advance(10_000);
+    while (answer === undefined) {
+      await h.clock.settle();
+    }
+    await h.clock.advance(50 * 60_000);
+    assert.equal(h.named('workoutEnded').length, 1);
+    answer(jsonResponse(200, { ...apiFixture('workout-single-complete-cycling'), start_time: START / 1000 }));
+    await h.poller.whenIdle();
+    assert.equal(h.named('workoutEnded').length, 1, 'the answer does not end it a second time');
+    h.poller.stop();
+    assert.deepEqual(h.clock.pending(), []);
+  });
+});
+
+describe('Fast polling switch without accounts', () => {
+  const LINE = 'Fast polling switch turned back off: no Peloton account is connected. Connect one on the settings page';
+
+  it('turns back off at once and says why', async () => {
+    const h = await harness({ accounts: [] });
+    h.poller.start();
+    h.poller.setSwitch(true);
+    assert.equal(h.poller.switchOn, false);
+    assert.deepEqual(h.named('switchChanged').map((event) => event.on), [false]);
+    assert.deepEqual(h.lines.info, [LINE]);
+  });
+
+  it('stays on while startup sign-ins are running and turns off when none of them connects', async () => {
+    const h = await harness({ accounts: [] });
+    h.poller.expectAccounts(true);
+    h.poller.start();
+    h.poller.setSwitch(true);
+    assert.equal(h.poller.switchOn, true);
+    h.poller.expectAccounts(false);
+    assert.equal(h.poller.switchOn, false);
+    assert.equal(h.lines.info.at(-1), LINE);
+  });
+});
+
+describe('timers', () => {
+  it('never hands Node a delay it cannot take, which would fire at once', () => {
+    const delays = [];
+    const real = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms) => {
+      delays.push(ms);
+      return real(() => undefined, 0);
+    };
+    try {
+      const config = parseConfig({ triggers: [] });
+      config.polling.standbyInterval = 9_999_999;
+      const log = { info: () => undefined, warn: () => undefined, debug: () => undefined };
+      const poller = new Poller({ config, accounts: [OWNER, MEMBER], api: {}, store: {}, log });
+      poller.start();
+      poller.stop();
+    } finally {
+      globalThis.setTimeout = real;
+    }
+    assert.equal(Math.max(...delays), MAX_TIMER_MS);
   });
 });
