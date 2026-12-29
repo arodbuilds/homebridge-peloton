@@ -29,6 +29,7 @@ describe('defaults', () => {
       },
       advanced: { fastSwitchAutoOffMinutes: 120, keepFastAfterEndMinutes: 5, openWorkoutLimitMinutes: 180, attentionSensor: false, dailyCheckIn: '03:00' },
       debug: false,
+      problems: { triggers: 'missing', attentionSensor: false },
     });
     assert.deepEqual(warnings, []);
   });
@@ -248,27 +249,72 @@ describe('clamping and defaulting', () => {
 });
 
 describe('ids', () => {
-  it('generates ids for accounts and triggers that have none and asks the user to save from the settings page', () => {
-    const { config, warnings } = parse({ accounts: [{ email: 'a@example.com' }], triggers: [{ type: 'workout' }] });
-    assert.equal(config.accounts[0].id, 'generated-1');
-    assert.equal(config.triggers[0].id, 'generated-2');
-    assert.deepEqual(warnings, [
-      'accounts[0] has no id; using a generated id for this run. Save the config from the settings page so the id persists',
-      'triggers[0] has no id; using a generated id for this run. Save the config from the settings page so the id persists',
-    ]);
-  });
-
-  it('replaces duplicate ids and ids with unsafe characters', () => {
-    const { config, warnings } = parse({ accounts: [{ id: 'a1' }, { id: 'a1' }], triggers: [{ id: '../t', type: 'workout' }] });
-    assert.deepEqual(config.accounts.map((account) => account.id), ['a1', 'generated-1']);
-    assert.equal(config.triggers[0].id, 'generated-2');
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0], /^accounts\[1\] duplicates another id/);
-    assert.match(warnings[1], /^triggers\[0\] has no id/);
+  it('generates an id for an account that has none and asks the user to save from the settings page', () => {
+    const { config, warnings } = parse({ accounts: [{ email: 'a@example.com' }, { id: 'a1' }, { id: 'a1' }], triggers: [] });
+    assert.deepEqual(config.accounts.map((account) => account.id), ['generated-1', 'a1', 'generated-2']);
+    assert.equal(warnings[0], 'accounts[0] has no id; using a generated id for this run. Save the config from the settings page so the id persists');
+    assert.match(warnings[1], /^accounts\[2\] duplicates another id/);
   });
 
   it('uses crypto.randomUUID when no generator is injected', () => {
-    const config = parseConfig({ triggers: [{ type: 'workout' }] });
-    assert.match(config.triggers[0].id, /^[0-9a-f-]{36}$/);
+    assert.match(parseConfig({ accounts: [{ email: 'a@example.com' }] }).accounts[0].id, /^[0-9a-f-]{36}$/);
+  });
+
+  it('never runs a trigger under a generated id: a missing, repeated or invalid id is one error line and a problem', () => {
+    const errors = [];
+    const sound = { id: 't1', type: 'workout' };
+    const config = parseConfig({
+      accounts: [{ id: 'a1' }],
+      triggers: [sound, { type: 'workout' }, { id: 't1', type: 'workout' }, { id: 't 2', type: 'workout' }, { id: 'a1', type: 'workout' }, null],
+    }, { error: (line) => errors.push(line) });
+    assert.deepEqual(config.triggers.map((trigger) => trigger.id), ['t1']);
+    assert.equal(config.problems.triggers, 'invalid');
+    const tail = 'so this trigger is not running. Restore its id in config.json, or open the settings page and save to give it a new one';
+    assert.deepEqual(errors, [
+      `triggers[1] has no id, ${tail}`,
+      `triggers[2] has the same id as another entry, ${tail}`,
+      `triggers[3] has an id that is not valid, ${tail}`,
+      `triggers[4] has the same id as another entry, ${tail}`,
+      `triggers[5] has no id, ${tail}`,
+    ]);
+  });
+});
+
+describe('problems that keep accessories', () => {
+  it('tells a missing triggers list from an unreadable one and from an empty one', () => {
+    assert.equal(parseConfig({}).problems.triggers, 'missing');
+    assert.equal(parseConfig({ trigers: [] }).problems.triggers, 'missing');
+    assert.equal(parseConfig({ triggers: {} }).problems.triggers, 'invalid');
+    assert.equal(parseConfig({ triggers: [] }).problems.triggers, undefined, 'an empty list is how triggers are removed');
+  });
+
+  it('reports an attention sensor setting that cannot be read', () => {
+    assert.equal(parseConfig({ advanced: { attentionSensor: 'true' } }).problems.attentionSensor, true);
+    assert.equal(parseConfig({ advanced: [] }).problems.attentionSensor, true);
+    assert.equal(parseConfig({ advanced: { attentionSensor: false } }).problems.attentionSensor, false);
+    assert.equal(parseConfig({}).problems.attentionSensor, false);
+  });
+});
+
+describe('maximums', () => {
+  it('lowers every interval and period to its maximum with one warn line, so no timer overflows', () => {
+    const huge = 999_999_999;
+    const { config, warnings } = parse({
+      triggers: [{ id: 't1', type: 'workout', holdAfterEnd: huge }, { id: 't2', type: 'hrZone', who: 'u1', holdTime: huge }],
+      polling: { fastInterval: huge, standbyInterval: 2_592_000 },
+      advanced: { fastSwitchAutoOffMinutes: 40_000, keepFastAfterEndMinutes: huge },
+    });
+    assert.deepEqual([
+      config.triggers[0].holdAfterEnd, config.triggers[1].holdTime, config.polling.fastInterval, config.polling.standbyInterval,
+      config.advanced.fastSwitchAutoOffMinutes, config.advanced.keepFastAfterEndMinutes,
+    ], [86_400, 3600, 3600, 86_400, 1440, 1440]);
+    assert.equal(warnings.length, 6);
+    assert.ok(warnings.includes('polling.standbyInterval is above 86400, using 86400'));
+  });
+
+  it('raises a standby interval between 0 and 30 to 30, as the settings page requires', () => {
+    const { config, warnings } = parse({ polling: { standbyInterval: 1 } });
+    assert.equal(config.polling.standbyInterval, 30);
+    assert.deepEqual(warnings, ['polling.standbyInterval is between 0 and 30, using 30']);
   });
 });

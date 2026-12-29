@@ -21,6 +21,8 @@ export class FastPollingSwitch {
     this.service = ensureService(hap, accessory, hap.Service.Switch, [], name);
     this.service.getCharacteristic(hap.Characteristic.On).onSet((value: CharacteristicValue) => {
       onWrite(value === true);
+      // HomeKit keeps the written value once this returns; the poller's own state is what the switch shows.
+      setImmediate(() => this.push());
     });
     this.push();
   }

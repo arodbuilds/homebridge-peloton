@@ -9,6 +9,9 @@ import { type RateLimitInfo, rateLimitInfo } from '../rate-limit.js';
 
 export const PELOTON_API_BASE = 'https://api.onepeloton.com';
 
+/** How long one API call, its body included, may take before it is abandoned, in milliseconds (SPEC section 4.2). */
+export const API_TIMEOUT_MS = 10_000;
+
 /**
  * Non-2xx response from the Peloton API. status 401 tells the caller to refresh and retry.
  * rateLimited is true for HTTP 429 or the CDN's rate limit page (SPEC section 8.2), with retryAfter
@@ -316,6 +319,7 @@ async function getJson(path: string, accessToken: string, fetchImpl: FetchImpl):
       'peloton-platform': 'web',
       accept: 'application/json',
     },
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   if (response.status < 200 || response.status >= 300) {
     // The body is read only to tell the CDN's rate limit page from other failures; it is never kept.

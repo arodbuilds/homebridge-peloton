@@ -58,6 +58,13 @@ export const PELOTON_AUTH = {
   revokePath: '/oauth/revoke',
   /** How long a revoke may take before it is abandoned, in milliseconds. */
   revokeTimeoutMs: 10_000,
+  /** How long each page or redirect of the login may take, in milliseconds. */
+  loginTimeoutMs: 10_000,
+  /**
+   * How long the token endpoint may take, in milliseconds. Longer than the others: refresh tokens rotate, so an
+   * answer that is given up on may carry the only token that still works (SPEC section 7).
+   */
+  tokenTimeoutMs: 30_000,
 } as const;
 
 export type AuthStage =
@@ -281,7 +288,7 @@ export async function login(
     headers: credentialsHeaders,
     body: JSON.stringify(credentialsBody),
   }, 'credentials');
-  const credentialsText = await credentialsResponse.text();
+  const credentialsText = await readBody(credentialsResponse, 'credentials');
 
   if (credentialsResponse.status < 200 || credentialsResponse.status >= 300) {
     await dump.write('credentials-response', credentialsText);
@@ -453,6 +460,7 @@ async function tokenRequest(fetchImpl: FetchImpl, body: Record<string, string>, 
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body),
       redirect: 'manual',
+      signal: AbortSignal.timeout(PELOTON_AUTH.tokenTimeoutMs),
     });
   } catch {
     throw new AuthError(stage);
@@ -802,12 +810,22 @@ async function request(fetchImpl: FetchImpl, jar: CookieJar, url: string, init: 
       headers,
       body: init.body,
       redirect: 'manual',
+      signal: AbortSignal.timeout(PELOTON_AUTH.loginTimeoutMs),
     });
   } catch {
     throw new AuthError(stage);
   }
   jar.store(new URL(url), response);
   return response;
+}
+
+/** The response body, or AuthError at the stage when the connection fails or times out while it is read. */
+async function readBody(response: Response, stage: AuthStage): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    throw new AuthError(stage);
+  }
 }
 
 type FollowResult =
@@ -851,7 +869,7 @@ async function followRedirects(
       current = { method: 'GET', headers: { accept: 'text/html' } };
       continue;
     }
-    const body = await response.text();
+    const body = await readBody(response, stage);
     return { kind: 'page', status: response.status, body, url, retryAfter: response.headers.get('retry-after') };
   }
   throw new AuthError(stage);

@@ -225,7 +225,7 @@ describe('withValidToken', () => {
     const onDisk = readRecord(store, 'a1');
     assert.equal(onDisk.state, 'reconnect_needed');
     assert.deepEqual(onDisk.lastError, { stage: 'refresh', status: 403, at: NOW });
-    assert.equal(onDisk.accessToken, undefined);
+    assert.equal(onDisk.accessToken, 'access-1', 'the access token stays until it expires');
     assert.equal(onDisk.refreshToken, undefined);
     assert.equal(onDisk.userId, 'u-owner-0001', 'identity fields are kept');
   });
@@ -238,12 +238,13 @@ describe('withValidToken', () => {
       throw new ApiError(401, '/api/me');
     }), (error) => error instanceof AuthError && error.stage === 'refresh');
     assert.equal(readRecord(store, 'a1').state, 'reconnect_needed');
+    assert.equal(readRecord(store, 'a1').accessToken, undefined, 'Peloton refused it too');
   });
 
   it('leaves the account connected when the refresh failure is transient', async () => {
     const refresh = fakeRefresh([new AuthError('refresh', 503)]);
     const store = new AccountStore({ storagePath, now: () => NOW, refresh });
-    await store.save('a1', connected({ accessTokenExpiresAt: NOW + HOUR }));
+    await store.save('a1', connected({ accessTokenExpiresAt: NOW - 1 }));
     await assert.rejects(store.withValidToken('a1', async () => undefined),
       (error) => error instanceof AuthError && error.stage === 'refresh' && error.status === 503);
     const onDisk = readRecord(store, 'a1');
