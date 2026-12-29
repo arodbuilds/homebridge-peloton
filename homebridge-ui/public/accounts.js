@@ -73,6 +73,11 @@ export function renderAccounts(app, container) {
   container.appendChild(paragraph(ACCOUNTS.intro));
   const views = accountViews(app);
   const list = el('div', { class: 'ns-account-list' });
+  if (views.length === 0 && app.loading) {
+    // Household profiles may be in the store already; the connect form waits until that is known.
+    container.appendChild(paragraph(ACCOUNTS.loading));
+    return;
+  }
   if (views.length === 0) {
     // First run: a single inviting panel with the email and password form.
     if (!ui.panel || ui.panel.key !== NEW_ACCOUNT) {
@@ -138,7 +143,7 @@ function newPanel(app, key, view) {
 
 function renderCard(app, view) {
   const ui = app.accountsUi;
-  const checking = ui.checking.has(view.key) || (ui.panel?.key === view.key && ui.panel.busy);
+  const checking = app.loading || ui.checking.has(view.key) || (ui.panel?.key === view.key && ui.panel.busy);
   const state = checking ? 'checking' : view.state;
   const spec = ACCOUNTS.status[state];
   const card = el('div', { class: 'card mb-3 ns-account-card', 'data-account': view.key });

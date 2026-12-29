@@ -12,12 +12,14 @@
  */
 
 import { callServer, fixScrollHeight, setSaveEnabled, toastError } from './api.js';
-import { PAGE, POLLING, RECONNECT_BANNER, SECTIONS, TRIGGERS, VALIDATION } from './copy.js';
+import { CONFIG_PROBLEMS, PAGE, POLLING, RECONNECT_BANNER, SECTIONS, TRIGGERS, VALIDATION } from './copy.js';
 import { DRAFT, ISSUES, SAVE_STATUS } from './shell-copy.js';
 import { button, clear, el, linkButton } from './dom.js';
 import { clearDraft, readDraft, saveDraft, stableStringify } from './draft.js';
 import { renderFooter } from './footer.js';
-import { exportConfig, exportConfigWithoutPasswords, isFreshConfig, mergeConnectedAccount, readConfig, removeAccountEntry, validate } from './model.js';
+import {
+  configProblems, exportConfig, exportConfigWithoutPasswords, isFreshConfig, mergeConnectedAccount, readConfig, removeAccountEntry, validate,
+} from './model.js';
 import { pelotonMark } from './peloton-dom.js';
 import { avatarSrc, renderAccounts } from './accounts.js';
 import { renderPolling } from './polling.js';
@@ -55,6 +57,7 @@ export class Page {
   constructor(root, config, status, pendingDraft) {
     this.root = root;
     this.config = config;
+    /** The server's answer to /status; undefined until the first one, while the page already shows the configuration. */
     this.status = status;
     this.otherBlocks = [];
     this.containers = new Map();
@@ -89,6 +92,9 @@ export class Page {
     // Peloton: the non-blocking reconnect banner (design/README.md, page order item 3).
     this.reconnectBanner = el('div', { class: 'ns-reconnect-banner alert alert-warning', role: 'status', hidden: true });
     root.appendChild(this.reconnectBanner);
+    // Peloton: what in the saved config.json would cost an accessory once this page saves (SPEC section 10).
+    this.configBanner = el('div', { class: 'ns-config-banner alert alert-warning', role: 'alert', hidden: true });
+    root.appendChild(this.configBanner);
     root.appendChild(el('p', { class: 'lead-copy' }, PAGE.lead1));
     root.appendChild(el('p', { class: 'lead-copy' }, PAGE.lead2));
     root.appendChild(el('p', { class: 'lead-copy form-text ns-lead-note' }, PAGE.leadNote));
@@ -112,7 +118,8 @@ export class Page {
     root.appendChild(this.issuesBox);
     root.appendChild(el('p', { class: 'lead-copy mt-3' }, PAGE.closing));
     // The footer is the last element of the page.
-    root.appendChild(renderFooter(pelotonMark(), status?.version));
+    this.footer = renderFooter(pelotonMark(), status?.version);
+    root.appendChild(this.footer);
 
     // Touched state per field: leaving a control, or changing a select, checkbox or radio, touches the field
     // wrapper the control sits in. Typing alone does not.
@@ -130,6 +137,20 @@ export class Page {
 
   now() {
     return Date.now();
+  }
+
+  /** True until the server has answered /status once: no account state is known, so none is claimed. */
+  get loading() {
+    return this.status === undefined;
+  }
+
+  /** Shows what model.js configProblems found in the saved block. */
+  showConfigProblems(problems) {
+    clear(this.configBanner);
+    for (const problem of problems) {
+      this.configBanner.appendChild(el('div', {}, CONFIG_PROBLEMS[problem]));
+    }
+    this.configBanner.hidden = problems.length === 0;
   }
 
   setOtherBlocks(blocks) {
@@ -226,10 +247,18 @@ export class Page {
     return members;
   }
 
+  /** Reads the account states again; the page is drawn from the configuration alone before the first answer. */
   async refreshStatus() {
     const result = await callServer('/status');
     if (result.ok) {
       this.status = { accounts: result.accounts, devices: result.devices, version: result.version, devicesSeen: await devicesSeenList() };
+      const footer = renderFooter(pelotonMark(), result.version);
+      this.root.insertBefore(footer, this.footer);
+      this.footer.remove();
+      this.footer = footer;
+    } else if (this.loading) {
+      this.status = { accounts: [], devices: [], version: '', devicesSeen: [] };
+      toastError(PAGE.serverUnavailable);
     }
     this.rerender('accounts', false);
     // Who dropdowns and the Not connected warning follow the account states.
@@ -418,7 +447,8 @@ export class Page {
     const control = [...node.querySelectorAll(CONTROLS)].find((candidate) => {
       return !candidate.disabled && candidate.getClientRects().length > 0;
     });
-    control?.focus();
+    // The activity chips are buttons, not controls with a value; the first one stands for the field.
+    (control ?? node.querySelector('.ns-chip'))?.focus();
   }
 
   /* --------------------------------------------------------------------------------------------
@@ -699,16 +729,12 @@ async function start() {
     const blocks = await hb.getPluginConfig();
     const index = blocks.findIndex((block) => block && typeof block === 'object' && block.platform === 'Peloton');
     const config = readConfig(index >= 0 ? blocks[index] : undefined);
-    const statusResult = await callServer('/status');
-    const status = statusResult.ok
-      ? { accounts: statusResult.accounts, devices: statusResult.devices, version: statusResult.version, devicesSeen: await devicesSeenList() }
-      : { accounts: [], devices: [], version: '', devicesSeen: [] };
-    if (!statusResult.ok) {
-      toastError(PAGE.serverUnavailable);
-    }
-    const page = new Page(root, config, status, pendingDraft(config, index >= 0));
+    // The page shows before the server answers: /status may ask Peloton, which may be slow or not answer at all.
+    const page = new Page(root, config, undefined, pendingDraft(config, index >= 0));
     page.setOtherBlocks(blocks.filter((_, i) => i !== index));
+    page.showConfigProblems(index >= 0 ? configProblems(blocks[index]) : []);
     page.renderAll();
+    page.refreshStatus().catch(() => undefined);
   } catch (error) {
     root.appendChild(el('div', { class: 'alert alert-danger' }, `${PAGE.loadFailed} ${error instanceof Error ? error.message : String(error)}`));
   } finally {

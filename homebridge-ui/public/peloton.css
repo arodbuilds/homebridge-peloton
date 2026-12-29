@@ -39,7 +39,8 @@ body[class*="config-ui-x-dark-mode"] .peloton-ui {
 }
 
 /* The non-blocking reconnect banner: the warning colours of the shell's summary box, under the draft bar. */
-.peloton-ui .ns-reconnect-banner {
+.peloton-ui .ns-reconnect-banner,
+.peloton-ui .ns-config-banner {
   display: block;
   margin-top: 0.75rem;
 }

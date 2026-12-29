@@ -65,11 +65,11 @@ export function renderPolling(app, container) {
     gridCell(6, numberField(POLLING.fast, c.fastInterval, (value) => {
       c.fastInterval = value;
       change();
-    }, { path: 'polling.fastInterval', min: DEFAULTS.fastIntervalFloor, help: POLLING.fastHelp })),
+    }, { path: 'polling.fastInterval', min: DEFAULTS.fastIntervalFloor, max: DEFAULTS.fastIntervalMax, help: POLLING.fastHelp })),
     gridCell(6, numberField(POLLING.standby, c.standbyInterval, (value) => {
       c.standbyInterval = value;
       change();
-    }, { path: 'polling.standbyInterval', min: 0, help: POLLING.standbyHelp })),
+    }, { path: 'polling.standbyInterval', min: 0, max: DEFAULTS.standbyMax, help: POLLING.standbyHelp })),
     gridCell(12, estimate),
   ));
 

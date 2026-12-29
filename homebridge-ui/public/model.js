@@ -18,13 +18,19 @@ export const DEFAULTS = {
   fastSwitchName: 'Peloton fast polling',
   fastInterval: 10,
   fastIntervalFloor: 5,
+  fastIntervalMax: 3600,
   standbyInterval: 120,
   standbyFloor: 30,
+  standbyMax: 86400,
   holdAfterEnd: 90,
+  holdAfterEndMax: 86400,
   holdTime: 20,
+  holdTimeMax: 3600,
   zone: 4,
   fastSwitchAutoOffMinutes: 120,
+  fastSwitchAutoOffMinutesMax: 1440,
   keepFastAfterEndMinutes: 5,
+  keepFastAfterEndMinutesMax: 1440,
   openWorkoutLimitMinutes: 180,
   openWorkoutLimitMinutesMin: 30,
   openWorkoutLimitMinutesMax: 720,
@@ -169,13 +175,57 @@ function readTrigger(raw, seen) {
   }
   // activities absent or empty means all (SPEC section 6): every chip starts selected, and exportTrigger
   // writes an all-selected set back as an empty list.
-  const listed = Array.isArray(record.activities) ? record.activities.map(activityId).filter((entry) => entry !== undefined) : [];
+  // An entry outside the table is kept as written, as the plugin keeps it: dropping it could widen the list to all.
+  const listed = (Array.isArray(record.activities) ? record.activities : [])
+    .filter((entry) => typeof entry === 'string' && entry.length > 0).map((entry) => activityId(entry) ?? entry);
   return {
     ...base,
     activities: listed.length === 0 ? [...ACTIVITIES] : [...new Set(listed)],
     device: DEVICES.includes(record.device) ? record.device : 'any',
     holdAfterEnd: num(record.holdAfterEnd, DEFAULTS.holdAfterEnd),
   };
+}
+
+/** The entries of a trigger's activities that are not in the table: they match only a workout type written the same way. */
+export function unknownActivities(trigger) {
+  return trigger.activities.filter((entry) => !ACTIVITIES.includes(entry));
+}
+
+/** True when every activity in the table is selected, which is saved as an empty list and matches every workout. */
+export function allActivities(trigger) {
+  return ACTIVITIES.every((entry) => trigger.activities.includes(entry));
+}
+
+/**
+ * What in the saved block would cost the user an accessory once this page saves (SPEC section 10): "triggerId" for a
+ * trigger without a usable id, which gets a new one here and with it a new accessory; "triggers" for a triggers
+ * list that is not a list, or is missing from a block that has accounts; "attentionSensor" for a value that is not
+ * true or false. The page cannot repair them, since only config.json held the right value.
+ */
+export function configProblems(raw) {
+  const root = obj(raw);
+  const problems = [];
+  if (Array.isArray(root.triggers)) {
+    // Accounts and triggers share one set of ids, as in the plugin (src/config.ts).
+    const seen = new Set((Array.isArray(root.accounts) ? root.accounts : []).map((entry) => obj(entry).id));
+    const sound = root.triggers.every((entry) => {
+      const value = obj(entry).id;
+      const usable = typeof value === 'string' && ID_PATTERN.test(value) && !seen.has(value);
+      seen.add(value);
+      return usable;
+    });
+    if (!sound) {
+      problems.push('triggerId');
+    }
+  } else if ((root.triggers !== undefined && root.triggers !== null) || (Array.isArray(root.accounts) && root.accounts.length > 0)) {
+    problems.push('triggers');
+  }
+  const advanced = root.advanced;
+  const unreadable = advanced !== undefined && advanced !== null && (typeof advanced !== 'object' || Array.isArray(advanced));
+  if (unreadable || !['undefined', 'boolean'].includes(typeof obj(advanced).attentionSensor)) {
+    problems.push('attentionSensor');
+  }
+  return problems;
 }
 
 /** Turns the raw platform block (or nothing) into the page's editable model with every default filled. */
@@ -280,7 +330,7 @@ export function exportTrigger(trigger) {
   }
   return {
     ...base,
-    activities: trigger.activities.length === ACTIVITIES.length ? [] : [...trigger.activities],
+    activities: allActivities(trigger) ? [] : [...trigger.activities],
     device: trigger.device,
     holdAfterEnd: Math.max(0, whole(trigger.holdAfterEnd, DEFAULTS.holdAfterEnd)),
   };
@@ -376,6 +426,11 @@ export function pollingConflict(config) {
   return !config.polling.fastSwitch && whole(config.polling.standbyInterval, DEFAULTS.standbyInterval) === 0;
 }
 
+/** True for anything but a number from min to max. */
+function outside(value, min, max) {
+  return !Number.isFinite(value) || value < min || value > max;
+}
+
 /**
  * Validation mirroring config.schema.json and the design README. Each issue carries the field path
  * (for inline marking), the card label for the summary box, and the message.
@@ -404,20 +459,28 @@ export function validate(config, options = {}) {
       if (trigger.who.length === 0 || trigger.who === 'anyone') {
         issues.push({ path: `${path}.who`, label, message: VALIDATION.whoMissing });
       }
-      if (!Number.isFinite(trigger.holdTime) || trigger.holdTime < 0) {
-        issues.push({ path: `${path}.holdTime`, label, message: VALIDATION.secondsFloor });
+      if (outside(trigger.holdTime, 0, DEFAULTS.holdTimeMax)) {
+        issues.push({ path: `${path}.holdTime`, label, message: VALIDATION.secondsRange(0, DEFAULTS.holdTimeMax) });
       }
-    } else if (!Number.isFinite(trigger.holdAfterEnd) || trigger.holdAfterEnd < 0) {
-      issues.push({ path: `${path}.holdAfterEnd`, label, message: VALIDATION.secondsFloor });
+    } else {
+      if (trigger.activities.length === 0) {
+        // An empty list means all activities in config.json, the opposite of what an empty selection shows.
+        issues.push({ path: `${path}.activities`, label, message: VALIDATION.activitiesMissing });
+      }
+      if (outside(trigger.holdAfterEnd, 0, DEFAULTS.holdAfterEndMax)) {
+        issues.push({ path: `${path}.holdAfterEnd`, label, message: VALIDATION.secondsRange(0, DEFAULTS.holdAfterEndMax) });
+      }
     }
   });
 
   const polling = VALIDATION.labels.polling;
-  if (!Number.isFinite(config.polling.fastInterval) || config.polling.fastInterval < DEFAULTS.fastIntervalFloor) {
-    issues.push({ path: 'polling.fastInterval', label: polling, message: VALIDATION.fastFloor });
+  if (outside(config.polling.fastInterval, DEFAULTS.fastIntervalFloor, DEFAULTS.fastIntervalMax)) {
+    const message = config.polling.fastInterval > DEFAULTS.fastIntervalMax
+      ? VALIDATION.secondsRange(DEFAULTS.fastIntervalFloor, DEFAULTS.fastIntervalMax) : VALIDATION.fastFloor;
+    issues.push({ path: 'polling.fastInterval', label: polling, message });
   }
   const standby = config.polling.standbyInterval;
-  if (!Number.isFinite(standby) || standby < 0 || (standby > 0 && standby < DEFAULTS.standbyFloor)) {
+  if (standby !== 0 && outside(standby, DEFAULTS.standbyFloor, DEFAULTS.standbyMax)) {
     issues.push({ path: 'polling.standbyInterval', label: polling, message: VALIDATION.standbyRange });
   }
   if (pollingConflict(config)) {
@@ -429,15 +492,16 @@ export function validate(config, options = {}) {
   if (config.name.trim().length === 0) {
     issues.push({ path: 'name', label: settings, message: required(FIELD_LABELS.name) });
   }
-  if (!Number.isFinite(config.advanced.fastSwitchAutoOffMinutes) || config.advanced.fastSwitchAutoOffMinutes < 1) {
-    issues.push({ path: 'advanced.fastSwitchAutoOffMinutes', label: settings, message: VALIDATION.minutesFloor });
+  if (outside(config.advanced.fastSwitchAutoOffMinutes, 1, DEFAULTS.fastSwitchAutoOffMinutesMax)) {
+    issues.push({ path: 'advanced.fastSwitchAutoOffMinutes', label: settings, message: VALIDATION.minutesRange(1, DEFAULTS.fastSwitchAutoOffMinutesMax) });
   }
-  if (!Number.isFinite(config.advanced.keepFastAfterEndMinutes) || config.advanced.keepFastAfterEndMinutes < 0) {
-    issues.push({ path: 'advanced.keepFastAfterEndMinutes', label: settings, message: VALIDATION.minutesFloorZero });
+  if (outside(config.advanced.keepFastAfterEndMinutes, 0, DEFAULTS.keepFastAfterEndMinutesMax)) {
+    issues.push({ path: 'advanced.keepFastAfterEndMinutes', label: settings, message: VALIDATION.minutesRange(0, DEFAULTS.keepFastAfterEndMinutesMax) });
   }
   const openLimit = config.advanced.openWorkoutLimitMinutes;
-  if (!Number.isFinite(openLimit) || openLimit < DEFAULTS.openWorkoutLimitMinutesMin || openLimit > DEFAULTS.openWorkoutLimitMinutesMax) {
-    issues.push({ path: 'advanced.openWorkoutLimitMinutes', label: settings, message: VALIDATION.openLimitRange });
+  if (outside(openLimit, DEFAULTS.openWorkoutLimitMinutesMin, DEFAULTS.openWorkoutLimitMinutesMax)) {
+    const message = VALIDATION.minutesRange(DEFAULTS.openWorkoutLimitMinutesMin, DEFAULTS.openWorkoutLimitMinutesMax);
+    issues.push({ path: 'advanced.openWorkoutLimitMinutes', label: settings, message });
   }
   if (!TIME_PATTERN.test(config.advanced.dailyCheckIn)) {
     issues.push({ path: 'advanced.dailyCheckIn', label: settings, message: VALIDATION.timeFormat });

@@ -80,7 +80,7 @@ const STATUS = {
     { id: 'dev-tread-0001', name: 'Tread', group: 'tread' },
     { id: 'dev-guide-0001', name: null, group: 'guide' },
   ],
-  version: '1.0.4',
+  version: '1.0.5',
   devicesSeen: [
     { deviceType: 'home_bike_plus', platform: 'home_bike', discipline: 'cycling', disciplineName: 'Cycling', name: 'Bike+', known: true },
     { deviceType: 'row_v1', platform: 'home_row', discipline: 'caesar', disciplineName: 'Rowing', name: 'row_v1', known: false },
@@ -490,7 +490,7 @@ describe('devices seen', () => {
   });
 
   it('copies exactly the report text for the row, and shows None seen yet without pairs', async () => {
-    const REPORT = 'Unknown Peloton device\ndevice_type: row_v1\nplatform: home_row\ndiscipline: caesar (Rowing)\nplugin: homebridge-peloton 1.0.4';
+    const REPORT = 'Unknown Peloton device\ndevice_type: row_v1\nplatform: home_row\ndiscipline: caesar (Rowing)\nplugin: homebridge-peloton 1.0.5';
     const copied = [];
     globalThis.navigator.clipboard = { writeText: async (text) => copied.push(text) };
     try {
@@ -715,5 +715,60 @@ describe('activity chips', () => {
     const block = pushedBlock();
     assert.deepEqual(block.triggers[0].activities, []);
     assert.deepEqual(block.triggers[1].activities, ['cycling']);
+  });
+});
+
+describe('what the page claims', () => {
+  const BLOCK = { accounts: [{ id: 'a1', email: 'owner@example.com' }], triggers: [{ id: 't1', type: 'workout', name: 'Workout', who: 'u-owner-0001' }] };
+
+  it('shows the configuration at once and Checking, never Not connected, until the server answers', async () => {
+    const { root } = mount(BLOCK);
+    root.textContent = '';
+    const page = new Page(root, readConfig(BLOCK), undefined);
+    page.renderAll();
+    assert.equal(page.loading, true);
+    assert.match(root.querySelector('[data-account="a1"]').textContent, /Checking/);
+    assert.equal(root.textContent.includes('Not connected'), false);
+    assert.ok(root.querySelector('[data-trigger="t1"]'));
+    answers.set('/status', { ok: true, ...JSON.parse(JSON.stringify(STATUS)) });
+    answers.set('/devices-seen', { ok: true, devices: [] });
+    await page.refreshStatus();
+    assert.equal(page.loading, false);
+    assert.match(root.querySelector('[data-account="a1"]').textContent, /Connected/);
+    assert.match(root.querySelector('.ns-footer').textContent, /Peloton v1\.0\.5/);
+    assert.equal(root.querySelectorAll('.ns-footer').length, 1);
+  });
+
+  it('names the config mistakes that would cost an accessory', () => {
+    const { page, root } = mount(BLOCK);
+    const banner = root.querySelector('.ns-config-banner');
+    page.showConfigProblems([]);
+    assert.equal(banner.hidden, true);
+    page.showConfigProblems(['triggerId']);
+    assert.equal(banner.hidden, false);
+    assert.match(banner.textContent, /restore the id in config\.json first\.$/);
+  });
+
+  it('lists an empty selection as an error and shows the message under the chips', () => {
+    const { root } = mount(BLOCK);
+    buttonNamed(root, 'none').click();
+    const field = root.querySelector('.ns-chips-field');
+    assert.equal(field.querySelector('.ns-chips-summary').textContent, '0 of 12 selected');
+    assert.equal(field.querySelector('.invalid-feedback').textContent, 'Choose at least one activity.');
+    assert.match(root.querySelector('.ns-issue-list').textContent, /Workout: Choose at least one activity\./);
+    root.querySelector('[data-activity="cycling"]').click();
+    assert.deepEqual(pushedBlock().triggers[0].activities, ['cycling']);
+    assert.equal(field.querySelector('.invalid-feedback').textContent, '');
+  });
+
+  it('shows an activity it does not know as a chip that can be removed, and never as All activities', () => {
+    const { root } = mount({ ...BLOCK, triggers: [{ ...BLOCK.triggers[0], activities: ['cyling'] }] });
+    const field = root.querySelector('.ns-chips-field');
+    assert.equal(field.querySelector('.ns-chips-summary').textContent, '0 of 12 selected');
+    assert.match(field.querySelector('.ns-unknown-activity').textContent, /^Not in the plugin's list: cyling\./);
+    root.querySelector('[data-activity="cycling"]').click();
+    root.querySelector('[data-activity="cyling"]').click();
+    assert.deepEqual(pushedBlock().triggers[0].activities, ['cycling']);
+    assert.equal(field.querySelector('.ns-unknown-activity').hidden, true);
   });
 });
