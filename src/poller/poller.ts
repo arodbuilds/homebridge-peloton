@@ -241,6 +241,8 @@ interface AccountRuntime {
   lastSampleOffset?: number;
   stalePolls: number;
   failures: number;
+  /** True once Peloton has answered a poll of this account in this run. */
+  answered: boolean;
   timer?: unknown;
   polling: boolean;
   /** True once this workout was reported as having no heart-rate metric. */
@@ -253,6 +255,7 @@ function newRuntime(account: PollerAccount): AccountRuntime {
     latestWorkout: null,
     stalePolls: 0,
     failures: 0,
+    answered: false,
     polling: false,
     noHeartRateLogged: false,
   };
@@ -362,6 +365,25 @@ export class Poller {
   /** Current on/off value of every trigger, by trigger id. */
   get triggerStates(): Map<string, boolean> {
     return new Map(this.triggers.map((runtime) => [runtime.trigger.id, runtime.on]));
+  }
+
+  /**
+   * Whether a trigger's value can be passed on as current (SPEC section 9). On is always known: a workout was seen,
+   * and the hold or the open workout limit ends it. Off is known only while an account the trigger watches answers,
+   * since without one a workout could be running unseen. With polling switched off by a standby interval of 0, off
+   * is what the household asked for.
+   */
+  isTriggerKnown(triggerId: string): boolean {
+    const runtime = this.triggers.find((entry) => entry.trigger.id === triggerId);
+    if (runtime === undefined) {
+      return false;
+    }
+    if (runtime.on) {
+      return true;
+    }
+    const idle = this.currentState === 'standby' && this.listInterval() <= 0;
+    return [...this.accounts.values()].some((entry) => (runtime.trigger.who === 'anyone' || runtime.trigger.who === entry.account.userId)
+      && (idle || (entry.answered && entry.failures < BACKOFF_AFTER_FAILURES)));
   }
 
   on<K extends keyof PollerEvents>(event: K, listener: Listener<PollerEvents[K]>): () => void {
@@ -861,6 +883,7 @@ export class Poller {
         await this.pollList(runtime);
       }
       runtime.failures = 0;
+      runtime.answered = true;
       this.rateLimitStreak = 0;
       await this.recordChecked(runtime);
     } catch (error) {
