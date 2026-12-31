@@ -10,7 +10,8 @@ import { FastPollingSwitch } from '../dist/accessories/fast-polling-switch.js';
 import { TriggerSensor } from '../dist/accessories/trigger-sensor.js';
 
 const { Accessory, Characteristic, Service } = hap;
-const VERSION = '1.0.5';
+const VERSION = '1.0.6';
+const known = () => true;
 
 function accessory(name, uuid) {
   return new Accessory(name, uuid);
@@ -45,7 +46,7 @@ describe('UUIDs', () => {
 describe('TriggerSensor', () => {
   it('exposes an occupancy sensor with the accessory information fields and reflects updates', () => {
     const acc = accessory('Old name', triggerUuid(hap, 't1'));
-    const sensor = new TriggerSensor(hap, acc, workoutTrigger(), VERSION);
+    const sensor = new TriggerSensor(hap, acc, workoutTrigger(), VERSION, known);
     assert.equal(acc.displayName, 'Workout');
     assert.deepEqual(information(acc), { manufacturer: 'Alex Rodriguez', model: 'Peloton trigger', serial: 't1', firmware: VERSION });
     const service = acc.getService(Service.OccupancySensor);
@@ -62,14 +63,14 @@ describe('TriggerSensor', () => {
 
   it('swaps the service in place when the accessory kind changes, keeping the accessory', () => {
     const acc = accessory('Workout', triggerUuid(hap, 't1'));
-    new TriggerSensor(hap, acc, workoutTrigger(), VERSION);
+    new TriggerSensor(hap, acc, workoutTrigger(), VERSION, known);
     assert.ok(acc.getService(Service.OccupancySensor));
-    new TriggerSensor(hap, acc, workoutTrigger({ accessory: 'switch', name: 'Workout switch' }), VERSION);
+    new TriggerSensor(hap, acc, workoutTrigger({ accessory: 'switch', name: 'Workout switch' }), VERSION, known);
     assert.equal(acc.getService(Service.OccupancySensor), undefined);
     assert.ok(acc.getService(Service.Switch));
     assert.equal(acc.displayName, 'Workout switch');
     assert.equal(acc.getService(Service.Switch).getCharacteristic(Characteristic.Name).value, 'Workout switch');
-    new TriggerSensor(hap, acc, workoutTrigger(), VERSION);
+    new TriggerSensor(hap, acc, workoutTrigger(), VERSION, known);
     assert.equal(acc.getService(Service.Switch), undefined);
     assert.ok(acc.getService(Service.OccupancySensor));
     assert.equal(acc.services.filter((service) => service.UUID !== Service.AccessoryInformation.UUID).length, 1);
@@ -77,7 +78,7 @@ describe('TriggerSensor', () => {
 
   it('acknowledges a Home app write to a switch trigger and resets it to the computed state', async () => {
     const acc = accessory('Workout', triggerUuid(hap, 't1'));
-    const sensor = new TriggerSensor(hap, acc, workoutTrigger({ accessory: 'switch' }), VERSION);
+    const sensor = new TriggerSensor(hap, acc, workoutTrigger({ accessory: 'switch' }), VERSION, known);
     const on = acc.getService(Service.Switch).getCharacteristic(Characteristic.On);
     await on.handleSetRequest(true);
     assert.equal(on.value, true, 'the write is acknowledged');
@@ -88,6 +89,24 @@ describe('TriggerSensor', () => {
     await setImmediate();
     assert.equal(on.value, true);
     assert.equal(sensor.value, true);
+  });
+
+  it('answers No Response while the value is not known, and the value again once it is', async () => {
+    const NO_RESPONSE = hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE;
+    for (const kind of ['occupancy', 'switch']) {
+      let answering = false;
+      const acc = accessory('Workout', triggerUuid(hap, 't1'));
+      new TriggerSensor(hap, acc, workoutTrigger({ accessory: kind }), VERSION, () => answering);
+      const characteristic = kind === 'switch'
+        ? acc.getService(Service.Switch).getCharacteristic(Characteristic.On)
+        : acc.getService(Service.OccupancySensor).getCharacteristic(Characteristic.OccupancyDetected);
+      await assert.rejects(characteristic.handleGetRequest(), (status) => status === NO_RESPONSE);
+      if (kind === 'switch') {
+        await assert.rejects(characteristic.handleSetRequest(true), (status) => status === NO_RESPONSE);
+      }
+      answering = true;
+      assert.equal(Number(await characteristic.handleGetRequest()), 0);
+    }
   });
 });
 

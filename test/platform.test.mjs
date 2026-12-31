@@ -457,12 +457,14 @@ describe('a startup that is slow or fails', () => {
     api.fire('didFinishLaunching');
     assert.equal(occupancy(workout).value, 0, 'the stale values are gone before anything is awaited');
     assert.equal(on(fast).value, false);
+    assert.equal(await read(occupancy(workout)), NO_RESPONSE, 'off is not claimed before Peloton answers');
     while (platform.activePoller === undefined) {
       await clock.settle();
     }
     clock.idle = () => platform.activePoller.whenIdle();
     await clock.advance(0);
     assert.equal(fetch.count('/api/user/u-owner-0001/workouts'), 1);
+    assert.equal(await read(occupancy(workout)), 0);
     await on(fast).handleSetRequest(true);
     assert.equal(platform.activePoller.switchOn, true);
     api.fire('shutdown');
