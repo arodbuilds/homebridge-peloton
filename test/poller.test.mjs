@@ -1495,6 +1495,82 @@ describe('requests that never answer', () => {
   });
 });
 
+describe('whether a trigger is known', () => {
+  const triggers = [
+    workoutTrigger(),
+    workoutTrigger({ id: 't-owner', name: 'Owner', who: OWNER.userId }),
+    workoutTrigger({ id: 't-member', name: 'Lifter', who: MEMBER.userId }),
+  ];
+  const known = (h) => triggers.map((trigger) => h.poller.isTriggerKnown(trigger.id));
+
+  it('is not known before the first answer, and follows the accounts the trigger watches', async () => {
+    const h = await harness({ config: { triggers } });
+    h.fetch.route(LIST_OWNER, apiResponse('workouts-empty')).route(LIST_MEMBER, apiResponse('workouts-empty'));
+    h.poller.start();
+    assert.deepEqual(known(h), [false, false, false]);
+    await h.clock.advance(0);
+    assert.deepEqual(known(h), [true, true, false], 'the second account has its turn half an interval later');
+    await h.clock.advance(60_000);
+    assert.deepEqual(known(h), [true, true, true]);
+    assert.equal(h.poller.isTriggerKnown('no-such-trigger'), false);
+    h.poller.stop();
+  });
+
+  it('is not known from the third failure in a row until the next answer', async () => {
+    const h = await harness({ config: { triggers, polling: { standbyInterval: 60 } }, accounts: [OWNER] });
+    const down = jsonResponse(503, {});
+    h.fetch.route(LIST_OWNER, [apiResponse('workouts-empty'), down, down, down, apiResponse('workouts-empty')]);
+    h.poller.start();
+    await h.clock.advance(0);
+    await h.clock.advance(120_000);
+    assert.equal(h.poller.isTriggerKnown('t-owner'), true, 'two failures');
+    await h.clock.advance(60_000);
+    assert.equal(h.poller.isTriggerKnown('t-owner'), false, 'three');
+    await h.clock.advance(120_000);
+    assert.equal(h.poller.isTriggerKnown('t-owner'), true);
+    h.poller.stop();
+  });
+
+  it('stays known through an outage while the trigger is on', async () => {
+    const h = await harness({ config: { triggers }, accounts: [OWNER] });
+    h.fetch.route(LIST_OWNER, listBody('w-cyc-0001', 'IN_PROGRESS')).route(WORKOUT_CYC, jsonResponse(503, {}));
+    h.poller.start();
+    await h.clock.advance(0);
+    await h.clock.advance(120_000);
+    assert.equal(h.poller.triggerStates.get('t-owner'), true);
+    assert.equal(h.poller.isTriggerKnown('t-owner'), true);
+    h.poller.stop();
+  });
+
+  it('is not known once the only account it watches is signed out', async () => {
+    const h = await harness({
+      config: { triggers },
+      refresh: async () => {
+        throw new AuthError('refresh', 403, 'invalid_grant');
+      },
+    });
+    h.fetch.route(LIST_OWNER, [apiResponse('workouts-empty'), jsonResponse(401, {})]).route(LIST_MEMBER, apiResponse('workouts-empty'));
+    h.poller.start();
+    await h.clock.advance(0);
+    await h.clock.advance(180_000);
+    assert.deepEqual(h.poller.activeAccountIds, ['a2']);
+    assert.deepEqual(known(h), [true, false, true], 'anyone still has an account that answers');
+    h.poller.stop();
+  });
+
+  it('reads off, not unknown, while a standby interval of 0 keeps polling off', async () => {
+    const h = await harness({ config: { triggers, polling: { standbyInterval: 0 } } });
+    h.poller.start();
+    await h.clock.advance(0);
+    assert.deepEqual(known(h), [true, true, true]);
+    h.poller.stop();
+    const none = await harness({ config: { triggers, polling: { standbyInterval: 0 } }, accounts: [] });
+    none.poller.start();
+    assert.deepEqual(known(none), [false, false, false], 'no account at all');
+    none.poller.stop();
+  });
+});
+
 describe('Fast polling switch without accounts', () => {
   const LINE = 'Fast polling switch turned back off: no Peloton account is connected. Connect one on the settings page';
 

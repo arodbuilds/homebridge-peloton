@@ -2,6 +2,19 @@
 
 All notable changes to homebridge-peloton are listed here. The format follows Keep a Changelog, and the project follows semantic versioning from 0.1.0-beta.1. The release notes of a version are its section here and nothing else.
 
+## 1.0.6 (2026-12-31)
+
+A fix release. A sensor no longer reads off when the plugin does not know. The configuration format does not change.
+
+### Fixed
+
+- No Response instead of an off nobody checked. A trigger used to read off from the moment Homebridge started, before Peloton had answered, while every account it watches was signed out, and through an outage. It now shows No Response in the Home app until an account it watches answers, and again after three failed polls in a row. A sensor that is on stays on as before, and with a standby interval of 0 the sensors read off while polling is off.
+
+### Changed
+
+- Homebridge's own plugin checks run on GitHub on every push.
+- Version 1.0.6 in package.json, package-lock.json, the version literals in the tests and the bug report form. SPEC section 16 (1.0.6 clarifications) and the README carry the change.
+
 ## 1.0.5 (2026-12-29)
 
 A fix release. Sensors and switches no longer look fine while nothing is behind them, a mistake in config.json no longer costs you an accessory, and a slow or silent Peloton no longer holds the plugin up. The configuration format does not change.

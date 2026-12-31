@@ -80,7 +80,7 @@ const STATUS = {
     { id: 'dev-tread-0001', name: 'Tread', group: 'tread' },
     { id: 'dev-guide-0001', name: null, group: 'guide' },
   ],
-  version: '1.0.5',
+  version: '1.0.6',
   devicesSeen: [
     { deviceType: 'home_bike_plus', platform: 'home_bike', discipline: 'cycling', disciplineName: 'Cycling', name: 'Bike+', known: true },
     { deviceType: 'row_v1', platform: 'home_row', discipline: 'caesar', disciplineName: 'Rowing', name: 'row_v1', known: false },
@@ -490,7 +490,7 @@ describe('devices seen', () => {
   });
 
   it('copies exactly the report text for the row, and shows None seen yet without pairs', async () => {
-    const REPORT = 'Unknown Peloton device\ndevice_type: row_v1\nplatform: home_row\ndiscipline: caesar (Rowing)\nplugin: homebridge-peloton 1.0.5';
+    const REPORT = 'Unknown Peloton device\ndevice_type: row_v1\nplatform: home_row\ndiscipline: caesar (Rowing)\nplugin: homebridge-peloton 1.0.6';
     const copied = [];
     globalThis.navigator.clipboard = { writeText: async (text) => copied.push(text) };
     try {
@@ -735,7 +735,7 @@ describe('what the page claims', () => {
     await page.refreshStatus();
     assert.equal(page.loading, false);
     assert.match(root.querySelector('[data-account="a1"]').textContent, /Connected/);
-    assert.match(root.querySelector('.ns-footer').textContent, /Peloton v1\.0\.5/);
+    assert.match(root.querySelector('.ns-footer').textContent, /Peloton v1\.0\.6/);
     assert.equal(root.querySelectorAll('.ns-footer').length, 1);
   });
 

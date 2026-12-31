@@ -305,7 +305,9 @@ export class PelotonPlatform implements DynamicPlatformPlugin {
 
     for (const trigger of config.triggers) {
       const accessory = take(triggerUuid(hap, trigger.id), trigger.name);
-      this.sensors.set(trigger.id, new TriggerSensor(hap, accessory, trigger, PLUGIN_VERSION));
+      this.sensors.set(trigger.id, new TriggerSensor(
+        hap, accessory, trigger, PLUGIN_VERSION, () => this.poller?.isTriggerKnown(trigger.id) ?? false,
+      ));
     }
     if (config.polling.fastSwitch) {
       const accessory = take(fastPollingSwitchUuid(hap), config.polling.fastSwitchName);
