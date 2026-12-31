@@ -287,6 +287,7 @@ Occupancy service, on while any account is in reconnect_needed, off otherwise. C
 - Accessory information: Manufacturer "Alex Rodriguez", Model "Peloton trigger" / "Peloton fast polling switch" / "Peloton attention sensor", Serial the trigger id (or "fast-polling-switch" and "attention-sensor"), Firmware the package version.
 - Reconciliation by id on every start, and so after every config change (Homebridge restarts the plugin when config.json is saved): a trigger id with no cached accessory gets one registered; a cached accessory whose id left config is unregistered, as are the Fast polling switch when polling.fastSwitch is false and the attention sensor when advanced.attentionSensor is false, unless a problem in 6 is why it is not wanted: then it stays registered, shows No Response, and one error line names it; a cached accessory whose kind changed has its service swapped in place. Cached accessories that stay are renamed from their trigger and passed to updatePlatformAccessories so renames persist. Accounts are reconciled by config account id against the store (7, 10): accounts with a password and no usable stored sign-in are signed in at startup, records whose id left config by hand are left in place and ignored.
 - No Response: an accessory nothing drives answers every read and write with SERVICE_COMMUNICATION_FAILURE. Without a handler HomeKit would keep showing the cached value of the last run and accept a flip that does nothing. Nothing is stored, so the next start with a sound config works as before.
+- Triggers answer the same way while their value is not known. On is always known: a workout was seen, and the hold or the open workout limit (8.2) ends it. Off is known only while at least one account the trigger watches answers: it is polled, has answered in this run, and has fewer than three failed polls in a row. With a standby interval of 0, off is also known in standby, where not polling is the household's choice, as long as a watched account is connected. A rate limit pause does not change it. Reads ask the poller each time (isTriggerKnown); a write to a Switch trigger that is not known fails too.
 - On didFinishLaunching the accessories are reconciled first, before anything waits on a disk or a network; then the accounts with a stored sign-in are polled; then the startup sign-ins run, each account joining as it connects (10). When the launch fails (the storage folder cannot be used), one error line says so and every accessory shows No Response. Every timer stops on the Homebridge shutdown event.
 
 ## 10. Settings UI server (@homebridge/plugin-ui-utils)
@@ -560,3 +561,11 @@ A runtime and settings page fix release (December 29, 2026), from a review again
 - 14: the README carries the Certified by Homebridge badge.
 - design/README.md: listed there under Clarifications from 1.0.5.
 - The version is 1.0.5 in package.json, package-lock.json, the test literals and the bug report form. engines, keywords, the files list, the platform registration and the storage paths are unchanged.
+
+### 1.0.6 clarifications
+
+A fix release (December 31, 2026), from a second review against what the Certified by Homebridge reviewers ask for. A clarification, not a change to the decisions in section 2.
+
+- 9: a trigger's off is passed on only while an account it watches answers. In 1.0.5 it read off before the first answer, while signed out, and through an outage.
+- 13: the accessory, poller and platform suites cover each case. .github/workflows/homebridge-checks.yml runs Homebridge's certification checks on every push, from homebridge/plugins.
+- The version is 1.0.6 in package.json, package-lock.json, the test literals and the bug report form.
